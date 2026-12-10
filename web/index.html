@@ -210,6 +210,7 @@
               <span class="tab active" data-tab="overview">Обзор</span>
               <span class="tab" data-tab="hardware">Оборудование</span>
               <span class="tab" data-tab="health">Состояние</span>
+              <span class="tab" data-tab="power">Питание</span>
               <span class="tab" data-tab="network">Сеть</span>
               <span class="tab" data-tab="storage">Хранилище</span>
               <span class="tab" data-tab="events">События</span>
@@ -300,6 +301,22 @@
                 <div class="panel">
                   <div class="ph">Сенсоры IPMI <span class="state" id="snInfo"></span></div>
                   <table class="si" id="snTable"></table>
+                </div>
+              </div>
+              <div class="tabpane" id="pane-power" style="display:none">
+                <div class="panel">
+                  <div class="ph">Питание <span class="state" id="pwInfo"></span></div>
+                  <div class="pw-card">
+                    <div class="pw-state" id="pwState"><span class="pill off">—</span></div>
+                    <div class="pw-faults" id="pwFaults"></div>
+                  </div>
+                  <div class="pw-btns">
+                    <button class="tool-btn primary" data-act="on"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>Включить</button>
+                    <button class="tool-btn" data-act="soft"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>Выключить (штатно)</button>
+                    <button class="tool-btn danger" data-act="off"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 3v9"/><path d="M18.4 6.6a9 9 0 1 1-12.8 0"/></svg>Выключить (принудительно)</button>
+                    <button class="tool-btn" data-act="reset"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.6-6.3"/><path d="M21 3v6h-6"/></svg>Перезагрузить (Reset)</button>
+                    <button class="tool-btn" data-act="cycle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 2l4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></svg>Цикл питания</button>
+                  </div>
                 </div>
               </div>
               <div class="tabpane" id="pane-hardware" style="display:none">
@@ -614,6 +631,7 @@
 <script src="/js/detail.js"></script>
 <script src="/js/ipmi.js"></script>
 <script src="/js/network.js"></script>
+<script src="/js/power.js"></script>
 <script src="/js/inventory.js"></script>
 <script src="/js/tabs.js"></script>
 <script src="/js/iso.js"></script>

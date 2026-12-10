@@ -97,3 +97,13 @@ table.si td.v{font-weight:500;color:#333c49;white-space:pre-wrap;word-break:brea
 
 /* Сеть BMC: подзаголовок панели + сырые данные */
 .ph-sub{font-size:11.5px;color:var(--muted);font-weight:400;margin-left:8px}
+
+/* Вкладка «Питание»: статус + команды chassis power */
+.pw-card{display:flex;align-items:center;gap:14px;padding:16px 15px;border-bottom:1px solid var(--border2);flex-wrap:wrap}
+.pw-state .pill{height:30px;padding:0 16px;font-size:14px}
+.pw-faults{display:flex;gap:8px;flex-wrap:wrap}
+.pw-fault{background:var(--red-bg);color:var(--red);font-size:12px;font-weight:600;padding:4px 10px;border-radius:9px}
+.pw-ok{font-size:12.5px;color:var(--muted)}
+.pw-btns{display:flex;gap:8px;flex-wrap:wrap;padding:14px 15px}
+.tool-btn.danger{color:var(--red)}
+.tool-btn.danger:hover{background:var(--red-bg)}

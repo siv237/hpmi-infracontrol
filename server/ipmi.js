@@ -128,6 +128,26 @@ export async function readChassis(opts) {
   };
 }
 
+// Управление питанием (вкладка «Питание»): `chassis power <action>`,
+// action: on | off | cycle | reset | soft. Команда записи — только по явному
+// действию пользователя. Пароль не попадает в текст ошибки (e.message
+// содержит всю командную строку).
+export async function powerAction(opts, action) {
+  const { host, username, password } = opts;
+  const base = ['-I', 'lanplus', '-H', host, '-U', username, '-P', password || ''];
+  const env = { ...process.env, IPMITOOL_PASS: password || '' };
+  try {
+    const r = await exec('ipmitool', [...base, 'chassis', 'power', action], { env, timeout: 20000, maxBuffer: 32 * 1024 });
+    const out = String(r.stdout || '');
+    const m = out.match(/Chassis Power Control:\s*(\w+)/i);
+    return { ack: m ? m[1].toLowerCase() : action };
+  } catch (e) {
+    const stderr = String((e && e.stderr) || '').slice(0, 200);
+    const killed = (e && (e.killed || e.signal)) || /timed? ?out/i.test(stderr);
+    throw new Error(killed ? 'timeout' : (stderr || 'ipmitool failed'));
+  }
+}
+
 // Разбор `sdr elist`: строки "name | id | status | reading | value+units".
 function parseElist(out) {
   const rows = [];

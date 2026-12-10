@@ -897,6 +897,28 @@ const server = http.createServer(async (req, res) => {
     for (const s of list) { const c = db.pollCache(s.id); if (c) out[s.id] = { power: c.power, faults: c.faults }; }
     return json(res, 200, { ok: true, chassis: out });
   }
+  // Управление питанием (admin): {serverId, action} — chassis power
+  // on|off|cycle|reset|soft. Команда уходит живому BMC; затем читаем
+  // актуальный power status и пишем событие в журнал сервера.
+  if (url.pathname === '/api/ipmi/power' && req.method === 'POST') {
+    if (req.user.role !== 'admin') return json(res, 403, { ok: false, error: 'права администратора' });
+    const body = await readJson(req, res);
+    if (!body || !body.serverId) return json(res, 400, { ok: false, error: 'serverId обязателен' });
+    const ACT = { on: 'Включить', off: 'Выключить (принудительно)', cycle: 'Цикл питания', reset: 'Перезагрузить (Reset)', soft: 'Выключить (штатно, ACPI)' };
+    const action = String(body.action || '');
+    if (!ACT[action]) return json(res, 400, { ok: false, error: 'неизвестное действие' });
+    const srv = await getServer(body.serverId);
+    if (!srv) return json(res, 404, { ok: false, error: 'server не найден' });
+    const creds = { host: srv.host, username: srv.username, password: srv.password || '' };
+    try {
+      await ipmi.powerAction(creds, action);
+      const st = await ipmi.readChassis(creds).catch(() => null);
+      db.addEvent(body.serverId, 'warn', `Питание: ${ACT[action]} · ${req.user?.login || '?'}`);
+      return json(res, 200, { ok: true, action, power: st ? st.power : null });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e.message || e) });
+    }
+  }
   // Сетевые настройки BMC (lan print + mc info) — из БД, последний опрос.
   // MAC — часть данных (4a): в БД, в карточке, поиск по нему.
   if (url.pathname === '/api/ipmi/network' && req.method === 'GET') {
