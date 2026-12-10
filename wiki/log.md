@@ -542,8 +542,8 @@ AES-блобы допустимы только для кредов СЕРВЕР�
   карточке сервера. Стабильно, переживает F5.
 - Этап B (в работе): команды 153/154 в irmc.js + приёмный сервер 5901
   (отдача ISO), отправка по активной KVM-сессии сервера.
-- Тест-план владельца: смонтировать ISO к 10.67.17.101, проверить диск
-  на root@10.67.19.5 (Альт).
+- Тест-план владельца: смонтировать ISO к BMC-S2, проверить диск
+  на root@HOST-ALT (Альт).
 - Этап B (код готов, ждёт проверки): команды 153/154 в irmc.js
   (storageClientConnect/Disconnect, полные payload по декомпиляции),
   приёмный сервер 5901 (отдаёт ISO по самому свежему active-маунту),
@@ -566,15 +566,15 @@ AES-блобы допустимы только для кредов СЕРВЕР�
 - Решение владельца: реверс протокола M2 отложить; промежуточно — брать
   готовую либу из jar (ROADMAP 10.0a), честный дизассемблинг — 10.0b.
   Пока система «как есть» (153/154 работают, данные не доставляются).
-- Живой тест: маунт к 10.67.17.101 → sr0 появился, образ пуст — ожидаемо
+- Живой тест: маунт к BMC-S2 → sr0 появился, образ пуст — ожидаемо
   без M2-канала данных.
 
 ## [2026-09-07] query | Тест-план ISO: смонтировано, диск пуст (ожидаемо)
 
 - Сервер поднят (./start.sh, 1845). Маунт xubuntu-26.04 (5.1ГБ) →
-  10.67.17.101 от testadmin: {ok:true, real:true} — 153 ушёл по живой
+  BMC-S2 от testadmin: {ok:true, real:true} — 153 ушёл по живой
   KVM-сессии, 5901 слушает.
-- root@10.67.19.5: sr0 создан (1024M), «Носитель не найден»
+- root@HOST-ALT: sr0 создан (1024M), «Носитель не найден»
   (blkid/isosize пусто) — share зарегистрирован, канал данных (M2)
   отсутствует. Совпадает с knowledge/irmc-storage.md; следующий шаг —
   ROADMAP 10.0a.
@@ -582,7 +582,7 @@ AES-блобы допустимы только для кредов СЕРВЕР�
 ## [2026-09-08] project | Целостность ISO + скорость + метрики фронта
 - Контрольный тест (приказ владельца): детерминированный ISO CTRLTEST
   (128MB urandom+xorriso, sha256=70b31afdf69dd6c1). Смонтирован через M2 на iRMC
-  10.67.17.101 → /dev/sr1 на root@10.67.19.5 (USB, LABEL CTRLTEST).
+  BMC-S2 → /dev/sr1 на root@HOST-ALT (USB, LABEL CTRLTEST).
   Первые 2530965 секторов /dev/sr1 байт-в-байт = исходный ISO (hash совпал);
   1 лишний хвостовой сектор — нули (округление ёмкости слоем SCSI/iRMC).
   Передача побайтно без потерь.
@@ -819,7 +819,7 @@ Java↔M2 и проводной M2↔iRMC протоколы, JSON-эмуляц�
 
 ## [2026-09-09] query | Спецификация сервера деплоя
 Изучен целевой хост деплоя: RED OS 8.0.3 (vm), SELinux off, firewalld
-inactive; локальные репо DGK/base/kernels6/updates; nodejs 24+npm в репо;
+inactive; локальные репо (внутр./base/kernels6/updates); nodejs 24+npm в репо;
 ipmitool уже установлен. Создана служебная страница
 wiki/knowledge/server-deploy.md (вне git, с адресами).
 
@@ -871,14 +871,14 @@ better-sqlite3), systemd через ./start.sh, nginx TLS-прокси (само
   висит до kernel TCP-таймаута — минуты), 302-редиректы до 3 прыжков,
   S4-детект: «/» 302→/login→200 форма APPLY=99 → POST-триггер → 401
   Digest → digestGet-проверка кредов. digestGet: 302-follow + S4-триггер.
-- ДИАГНОЗ dgk51srv042 (владелец: «не авторизуется в вебке при живом
+- ДИАГНОЗ S4-TEST (владелец: «не авторизуется в вебке при живом
   IPMI»): это iRMC S4 Fw 7.69F. Креды ВЕРНЫ (Digest за формой принят,
   IPMI auth=true). Но Digest-вход НЕ создаёт веб-сессию: контент за
   «Login required» — реальный вход у S4 формой (POST creds), не
   реализован — задача (ROADMAP п.15). IPMI-инвентарь полностью жив
   (36 сенсоров, SEL 100, lan print).
-- Регресс-проверка digestGet на S2: dgk10str011/dgk24srv040 — 200,
-  без login-required; dgk51srv041 виснет — ИЗВЕСТНЫЙ дефект S2
+- Регресс-проверка digestGet на S2: S2-A/HOST-040 — 200,
+  без login-required; S2-BROKEN виснет — ИЗВЕСТНЫЙ дефект S2
   (Digest-логин извне виснет, одноразовый nonce — wiki irmc-protocol).
 - Модульный стек BMC (по указанию владельца): server/bmc-registry.js —
   реестр-плагины (fujitsu-irmc-s2 100, fujitsu-irmc-s4 95,
@@ -1031,10 +1031,10 @@ redShift/greenShift/blueShift клиента и его endianness (big/little),
 
 ## [2026-09-11] invest | ISO не монтируется на S4 (042) — движок не тот
 Симптом: в винконсоли 042 CD/ROM не появляется (владелец смотрит).
-Проверки на живой 042 (admin/routerT31x#####):
+Проверки на живой 042 (admin/<пароль — test-accounts.md>):
 - m2.share (Avocent-URS, из S2-jar) на 042:80 -> ok:true «тишина»,
   сокет живёт, но bytes застыл на 10588, bps=0 — реальное чтение ISO
-  (pread) НЕ начинается. Контроль S2 10.67.17.101: share->code:0 и
+  (pread) НЕ начинается. Контроль S2 BMC-S2: share->code:0 и
   +1.08 МБ — работает.
 - URS-signature d2 02 00 01 00 01 cd 37 голым TCP: S2 отвечает
   «Fujitsu \n», 042 -> TIMEАУТ (вообще не отвечает).
@@ -1216,7 +1216,7 @@ _template. index.md обновлён. Код ядра пока не тронут
   realMount по сохранённым записям (вместо m2.recover). /api/mounts/stats —
   метрики активного модуля (S4 stats / S2 m2).
 Проверено: реестр оба impl=yes (hasConsole/hasMedia true); пробы на живых
-S2(10.67.17.101)→mahogany-avr, S4(042)→ami-soc; npm test 30 pass/1 skip;
+S2(BMC-S2)→mahogany-avr, S4(042)→ami-soc; npm test 30 pass/1 skip;
 импорт сервера ок. Ждём проверки владельцем (S2 консоль+ISO, S4 не сломан).
 
 ## [2026-09-13] fix | HTTPS-BMC: пробы (permissive TLS) и S2 kvmssl-консоль
@@ -1233,7 +1233,7 @@ S2(10.67.17.101)→mahogany-avr, S4(042)→ami-soc; npm test 30 pass/1 skip;
    5.77A, vesa:1024x768@32, кадры идут.
 
 ## [2026-09-13] fix | «Информация о системе» для S4 — брать из IPMI
-Симптом: для dgk51srv042 (S4) вкладка «Информация о системе» пустая.
+Симптом: для S4-TEST (S4) вкладка «Информация о системе» пустая.
 Причина: /api/info сначала звал веб-инвентарь (inventory); для S4 он НЕ падает,
 а возвращает ok с 0 полей — поэтому fallback на IPMI не срабатывал, отдавался
 пустой инвентарь. При этом IPMI даёт 9 полей (Manufacturer/Model/Serial/BMC/
@@ -1245,14 +1245,14 @@ IPMI Firmware/MAC/System IP/Asset Tag/Description).
 Проверено: web=0 полей, ipmi=9 → source=ipmi; npm test 31 pass.
 
 ## [2026-09-13] feat | больше инфо из IPMI (S4): BIOS/OS/имя/UUID/LED
-Владелец: для dgk51srv042 (S4) собрано мало — расширили IPMI-инвентарь.
+Владелец: для S4-TEST (S4) собрано мало — расширили IPMI-инвентарь.
 Добавлено в server/ipmi.js:
 - readSysInfo(): `mc getsysinfo system_name` (имя системы), `primary_os_name`
   (ОС), `system_fw_version` (BIOS/системная прошивка), `mc guid` (System GUID).
 - ipmiInventory(): поля BIOS Version, UUID, System Name, OS; из chassis status —
   Power LED (Вкл/Выкл) и Error LED (Есть неисправность/Норма).
 Проверено на 042: 15 полей (BIOS "V4.6.5.4 R1.9.0 for D3302-A1x", UUID
-41f9119a-…, System Name DGK51SRV042, OS "Windows Server 2012 R2 Standard",
+41f9119a-…, System Name S4-TEST, OS "Windows Server 2012 R2 Standard",
 Power LED Вкл, Error LED Норма, + прежние модель/серийник/BMC/MAC/IP/asset/
 описание). Фронт (SI_ROWS) эти ключи уже отображает. npm test 31 pass.
 
@@ -1308,7 +1308,7 @@ r.events || [] — пустой SEL-ответ (сбой чтения SEL) СТ�
 npm test OK.
 
 ## [2026-09-14] deploy | боевой деплой + единый стек Node 24
-Деплой на dgk00srv206r (root@dgk00srv206r, RED OS 8, без интернета).
+Деплой на APP-SRV (root@APP-SRV, RED OS 8, без интернета).
 Проблема: локальный Node 18 vs серверный Node 24 -> лучше-sqlite3 пересобирался
 на сервере (долго, офлайн на грани, npm 11 ломает --build-from-source).
 Решение (единый стек):
@@ -1353,8 +1353,8 @@ web templates/logs/detail, dev-env.md, test-фикс — у нас уже ест
 Проверка: node --test server/platforms/hp-lo100/test.js и
 server/platforms/hp-ilo/test.js; git status — ядро чисто.
 
-## [2026-09-14] ingest | IBM IMM: разведка BMC 10.67.17.17 + модуль ibm-imm
-Владелец добавил IBM-сервер 10.67.17.17 и разрешил читающие пробы.
+## [2026-09-14] ingest | IBM IMM: разведка BMC BMC-IMM + модуль ibm-imm
+Владелец добавил IBM-сервер BMC-IMM и разрешил читающие пробы.
 Разведка (GET+IPMI, без изменений на BMC):
 - BMC: IBM IMM (Integrated Management Module), fw 8.41, IPMI 2.0,
   mfg id 20301 «IBM eServer X», productId 0x0144, board 80Y9299 (2012).
@@ -1401,7 +1401,7 @@ server/platforms/hp-ilo/test.js; git status — ядро чисто.
 - hp-lo100/probe.js matchLo100Root матчил по одному слову «Avocent» — IBM IMM
   тоже Avocent, была ложная привязка IBM → hp-lo100. Фикс: убрано широкое
   «Avocent», добавлено исключение IMM (Integrated Management Module/designs/imm).
-Проверено (10.67.17.17): mahogany 513ms matched:false, ami-soc false,
+Проверено (BMC-IMM): mahogany 513ms matched:false, ami-soc false,
 hp-ilo null, hp-lo100 null, ibm-imm matched:true; matchPlatform → ibm-imm,
 привязка записана в servers.json. npm test 31 pass/0 fail.
 
@@ -1441,3 +1441,251 @@ hp-ilo null, hp-lo100 null, ibm-imm matched:true; matchPlatform → ibm-imm,
 Проверено: matchPlatformByIpmi на живых id: S2 pid611->mahogany-avr,
 S4 pid853->ami-soc, IBM pid324->ibm-imm, HP pid8224->hp-ilo.
 npm test 31 pass/0 fail.
+
+## [2026-09-14] research | IBM IMM KVM: разбор Avocent-вьювера (видео/клавиатура/мышь)
+Цель по указанию владельца: консоль IBM (изображение + клавиатура + мышь);
+виртуальные носители — вне задачи.
+- Декомпилировали raw/avctIBMViewer__V030321.jar (CFR -> /tmp/kilo/ibm_viewer,
+  803 класса). Рефлексией выгрузили статические строки (443 шт,
+  /tmp/kilo/ibm_strings.txt) — обошли XOR-обфускацию.
+- Установлено: консоль — IBM Custom Avocent, протокол ProtocolAPCP
+  (com.avocent.d.a.a) поверх TLS на порту 3900 (legacy-шифры RC4/3DES/DES);
+  сессия AVSP (com.avocent.a.a.*); стартовое сообщение пишется байтами
+  writeBytes(magic)/writeInt(53)/writeShort(256). Магия c.c.a = "BEEF".
+  Сообщения: Login Request, FocusControl, CustomServerMacro. Кодеки:
+  RVAS/ASPEED/DVC7/DVC7_GRAY/DVC15/DVC23. Мышь: MOUSE_POSITION.
+  Нативные avctKVMIO/avctVMAPI — только локальная клавиатура (passthrough) и
+  VirtualMedia; сетевой протокол — в Java (обратим, как S2/S4).
+- Заведена страница wiki/knowledge/ibm-imm-kvm.md + index.md.
+Статус: модуль ibm-imm остаётся probe-only; KVM-мост — следующий этап
+(восстановить формат APCP + Login Request, затем видео/HID, реализовать
+login()+createConsole() внутри модуля).
+
+## [2026-09-14] research | IBM IMM KVM: восстановлен APCP-handshake
+- com.avocent.d.a.a: соединение на 3900 — сначала PLAINTEXT APCP, затем
+  апгрейд в TLS (legacy-шифры), и лишь потом Login Request.
+- Точный формат setup-запроса и ответа (магия "APCP", int32 53, short 256/258,
+  caps&0x200, redirectPort, secure-тип 4) записан в wiki/knowledge/ibm-imm-kvm.md.
+Дальше: Login Request (com.avocent.c.c.bb) и карта сообщений APCP.
+
+## [2026-09-14] research | IBM IMM KVM: фрейминг BEEF + Login Request
+- com.avocent.c.c.a: сообщения APCP обрамляются заголовком "BEEF" +
+  type:uint16 + len:uint16. Разобраны Login Request (bb, type 256/258) —
+  payload 216 байт (user/pass по 96, random[8], share/p/r/[q]).
+- Обновлена wiki/knowledge/ibm-imm-kvm.md.
+
+## [2026-09-14] milestone | IBM IMM KVM: APCP handshake подтверждён вживую
+- Живой setup на BMC-IMM:3900 вернул APCP v2.40, status 0x8100, connType 0,
+  caps 0x1 → primary CLEARTEXT. Handshake реконструирован верно.
+- Из d/f/a/a.java извлечён каталог типов сообщений (256=Login, 257, 128-138,
+  513/516, 770, 782, 1024, 1536, 33024, 33283, 33537-40, 33810/11/24, 34305-14).
+- Следующее: свежий токен (remote-control.php → JNLP), логин, затем видео/HID.
+
+## [2026-09-14] research | IBM KVM логин: апробация + веб-сессия
+- JNLP: user=0x… (токен), passwd пусто, webuser=USERID; имя файла строит
+  serverRemoteControl.js::_23 (структура зафиксирована).
+- Login Request (BEEF/256) на cleartext-APCP -> ECONNRESET (токен стух/формат).
+- Веб-логин POST /data/login -> {"status":"ok","authResult":"1"}, но Set-Cookie
+  нет; dataprovider imm_remote_control.php -> 401. Механику сессии дожимать.
+
+## [2026-09-14] milestone | IBM KVM: автономный токен получен
+- Найден рабочий веб-логин IMM: POST /data/login с телом user=&password=&
+  SessionTimeout= -> Set-Cookie _appwebSessionId_. (Формат login_UserName: НЕ даёт сессии.)
+- С кукой: GET /designs/imm/dataproviders/imm_remote_control.php (RC-статус) и
+  GET /designs/imm/viewer(...).jnlp -> свежий одноразовый токен user=0x….
+- Значит, свежий токен добываем сами (человек не нужен).
+- APCP setup на 3900 подтверждён; Login Request пока -> ECONNRESET (уточняем
+  последовательность/поля o/p/r/q). Обновлена wiki/knowledge/ibm-imm-kvm.md.
+
+## [2026-09-14] breakthrough | IBM KVM: живая сессия из Node + полная трасса
+- Поставили локальный прокси 127.0.0.1:3900->BMC и запустили РЕАЛЬНЫЙ вьювер
+  (JRE /opt/OpenWebStart) — дошёл до SESSION_RUNNING; сняли полную cleartext-трассу.
+- Исправлено кадрирование: setup int32=68/caps=0x605; BEEF LEN = 8+payload;
+  login type=258 LEN=217. После этого Node-клиент получил Login Response,
+  AvailableServerNames(vkvm), resolution и ВИДЕОКАДРЫ ("VID\0"…deadbeef…).
+- Дальше: декодер видео + HID (клавиатура/мышь). Вики обновлена.
+
+## [2026-09-14] research | IBM KVM: формат видеокадров
+- Чтение сообщений: 8-байтный заголовок; магия «APCP»/«AVPT»; видео — типы
+  34305-34314 («VID\0» + deadbeef). Парсер com.avocent.kvm.a.b.a.a: 20-байтный
+  VID-заголовок (позиция тайла h/i, флаги j, кодек k 0..3), payload сжатого
+  кадра. Кодеки RVAS/ASPEED/DVC7/DVC7_GRAY/DVC15/DVC23. Декодер kvm.a.d.a.
+- Следующее: порт декодера кодека в JS (кадр -> RGB 0x00RRGGBB).
+
+## [2026-09-14] done | IBM IMM KVM-консоль (видео+клавиатура+мышь) в модуле
+- Полностью разобран и реализован Avocent ProtocolAPCP (порт 3900): автотокен,
+  setup/login/priming, видео DVC15 (RLE), HID (клавиатура 512, мышь 513).
+- Ключевой баг декодера найден через Java-оракул (рефлексия: прогон кадра через
+  сам декодер JAR + пошаговая трасса): mask-бит 0x10 = «есть группы»; c4 ищется
+  по всему буферу. После фикса — 0 отличий от оракула.
+- Живой тест: экран совпал 1:1 с эталоном (screenshots/20_node_full.png,
+  30_node_mod_*.png); Enter изменил экран (~26.8k px). manifest.kvm=true.
+- Артефакты для сверки: screenshots/01..03 (эталон), 20 (полный), 30 (модуль).
+Осталось (вне задачи): виртуальный носитель (vm=1).
+
+## [2026-09-14] verified | IBM IMM: модуль совпал с реальным вьювером 1:1
+- Собрали реальный Java-вьювер через прокси и сравнили с нашим модулем на текущем
+  экране хоста: оба дают идентичный «пёстрый» кадр → это реальное содержимое BMC,
+  не баг декодера (screenshots/50 vs 51). Ранее на нормальном PVE-экране декод
+  совпал с эталоном (20_node_full).
+- Устранены грабли ядра: cli.fb, обязательный onStatus('live'), пропуск
+  курсорных кадров, debounce-эмит кадра, дословный setup.
+
+## [2026-09-14] debug | IBM IMM: лог смены режимов (как S2)
+- Добавлены debug-логи в console-apcp.js: [msg] (все не-видео сообщения),
+  [vesa] bmc-resolution (0x8201/0x8206), [vesa] mode transition, [vid] кадры.
+- Замечено: 0x8204 payload 0x0f → глубина 15 (DVC15 подтверждён на живом BMC).
+
+## [2026-09-14] research | IBM IMM: текстовый режим после ребута
+- Поймали смену режима: реальный вьювер = белые «/» на чёрном, наш DVC15 = зелёные
+  полосы (те же «/»). Наш порт == Java-класс d (0 отличий) и здесь → вьювер
+  использует другой рендер для текстового режима (атрибуты/шрифт/палитра).
+- Скрины: screenshots/60_mode_text_ref.png vs 61_mode_text_node.png.
+
+## [2026-09-14] verified | IBM IMM: мониторинг ребута — декод корректен
+- Монитор ребута: режим постоянный 738x414@15 (DVC15), декод верный (Proxmox-бут
+  виден корректно). Скрины: screenshots/reboot/, 80/81_*.png.
+- Полигон: root@ALT-POLY (ALT-POLY) — можно перезапускать самому.
+
+## [2026-09-14] fix | IBM IMM: декодер 1:1 с Java (0 отличий на последовательности)
+- Оракул Oracle3 (Java-декодер d + буфер на всю последовательность): найдены баги:
+  чтение за концом кадра (mask-группа/литерал) → +7 px/кадр и сдвиг строк;
+  очистка на keyframe; сброс курсора после отдачи кадра; фон type-0 таймером.
+- Исправлено: границы как в c.java/d.java, нет очистки, курсор не сбрасываем,
+  ACK после кадра. JS vs Java = 0/305532. Скрин: screenshots/101_live_fixed.png.
+
+## [2026-09-15] handover | IBM IMM KVM: транспорт ок, декодер не тот класс
+- Транспорт/логин/нарезка кадров теперь идентичны реальному вьюверу (ACK per frame).
+- Исправлены границы декодера по яве; JS == Java-класс `d` (0/305532).
+- НО: и оракул на классе `d`, и наш JS дают «слипание» текста, а реальный вьювер
+  (screenshots/110_viewer.png) — чистый ⇒ вьювер использует ДРУГОЙ путь/кодек.
+- Дальше: сравнить 110 с оракулами e/f/g (113/114/115) и разобрать выбор кодека/
+  палитры в com.avocent/kvm/a/c/b.java (W/X/Y/Z, tb/ub, Xb/vb.a).
+- Детали и инструменты — в wiki/knowledge/ibm-imm-kvm.md (раздел handover).
+
+## [2026-09-15] lint | IBM IMM KVM: «слипание» есть и у вьювера — декод 1:1 (опрос handover)
+- Опровергнута предпосылка handover: `110_viewer.png` при увеличении показывает ТОТ ЖЕ
+  наезд текста (`ceph target|sde`, `activ|4-c7dd`), что и наш декод; ранее «чистыми»
+  считались уменьшенные скрины (20/80 — тоже с наездом, проверено увеличением).
+- Прямая стек-сверка эталона вьювера и нашего декода одного потока (`ref4.bin`, 10:29):
+  построчно 1:1 (cmp_final.png), отличие только в локальном курсоре вьювера.
+- Подтверждён выбор кодека по коду: type 34305/129 → класс d (DVC15); e/f/g дают мусор.
+  BMC: `0x8204 depth=0x0f`, разрешение `0x8201/0x8206 = 738x414`.
+- Вывод: артефакт в видеопотоке BMC (режим/масштаб консоли хоста), не баг порта.
+- Уточнение по текстовому режиму: 60_mode_text_ref.png снят в grayscale, сетка «/»
+  совпадает с 61 геометрически.
+- Детали — wiki/knowledge/ibm-imm-kvm.md (раздел «✅ РЕШЕНО»).
+
+## [2026-09-15] ingest | IBM IMM KVM: исправлена клавиатура + снят ошибочный вывод про «слипание»
+- Откат неверного вывода: «слипание» — это БЫЛ баг нашего декодера (лишний байт
+  на кадр, +7px и сдвиг строк), исправлен в `console-apcp.js` ещё в 10:19;
+  старые `110_viewer.png`/`80_boot_pve_ok.png` — захваты ДО правки.
+- Проверка на живом потоке (синхронный захват proxy2 + окно Java-вьювера):
+  наш декод == окно Java 1:1.
+- КЛАВИАТУРА: две ошибки в `console-apcp.js` (сообщение 512) —
+  (1) полярность `byte1 = down?0:1` (было инвертировано),
+  (2) код = USB HID usage напрямую (был лишний HID→PS/2 scancode).
+  Источник: `com/avocent/c/c/e.java`, `c/d/a.java:48/94`, `b/d/a/d.java`.
+- Живая проверка BMC-IMM: `echo hidtest`+Enter → экран изменился, логин ALT PVE;
+  тот же результат через браузерный RFB (`/vnc`). Юнит-тесты 31/31.
+- Новые/обновлённые: `bugs.md` (BUG-008), `knowledge/ibm-imm-kvm.md`,
+  `knowledge/test-accounts.md` (admin/admin не подходит). Правки не закоммичены.
+
+## [2026-09-15] fix | IBM IMM ввод: подтверждён корректным; «мусор» = устаревшие кадры (dirty-rect)
+- Лог `[vnc] key` (IRMC_DEBUG=1) из браузера: keysym 0x31..0x30 → HID 30..39
+  (ровно `1234567890`), `[vnc]` доля корректна. На свежем `login:` ввод `abc`
+  и `1234567890` дошли и видны в fb сервера (`/api/snapshot`).
+- Причина «мусора» в браузере — не маппинг: модуль отдавал **полный кадр** на
+  каждое обновление (~1.2 МБ RGBA при 738x414), noVNC не успевал и показывал
+  устаревшие/частичные кадры (та же природа, что S2-лаг ввода 2026-09-04).
+- Фикс: `console-apcp.js` отдаёт **dirty-rect (bbox)** изменённых пикселей;
+  полный — только на первый кадр/смену размера/`invalidateFull()` (10-с keyframe
+  ядра). Плюс `releaseAllKeys()` при stop (анти-залипание).
+- Коммиты: 0a8b44b (клавиатура), 810dd98 (дебаг + release-all), 68bdad4 (dirty-rect).
+- Живую проверку в браузере делает владелец.
+
+## [2026-09-15] fix | IBM IMM: клавиатура «отваливалась» — BMC ронял APCP в простое
+- В логе: сессия `live` → `[ibm-imm] exit` в простое; после этого `key()` уходил
+  в мёртвый сокет → «клава не работает» (в т.ч. после реконнекта вкладки).
+- Вьювер постоянно шлёт APCP-контроль `41504350 0000000c 04000000`. Добавлен
+  таймер на 3с в `console-apcp.js`. Проверено: 14с простоя — сессия жива
+  (один connect, без flap). Заодно: чёрные квадраты при вводе — кадр отдавался
+  посреди апдейта; окно затишья 320мс + full при большой перерисовке.
+
+## [2026-12-09] ingest | iRMC S4 8.05F: HTML5-вьюер (WebSocket :9666) реализован
+- S4-A/583 (RX300 S8, Fw 8.05F): avr.jnlp нет → PILOT 3 KVM
+  (`/kvm/index.html`), тот же IVTP поверх WebSocket :9666 (subprotocol
+  `binary`). Детект ветки в `s4Session`; `s4Html5Session` отдаёт
+  `{transport:'ws', kvmToken, clientIp, reconnect, ...}`.
+- KVM_TOKEN: `GET /kvm_session_token?sid=` → JSON в contentArea; токен
+  привязан к IP пира (HTTP-токен и WS — с одного хоста). Порядок handshake
+  критичен: 0x17 → (reconnect: 0x00) → 0x15 (web_cookie, размер 35) → 0x12
+  (token+ip+uname+mac) → 0x13 → keepalive 0x39/3с → 0x14 → **0x06 RESUME**
+  (без него кадров нет).
+- WS-кадрирование WITHOUT бит 0x8000 — сборка по frameSize (`_onFragmentWs`);
+  Java-ветка не тронута (shim `this.sock` поверх ws).
+- Проверено на проде 206r (/api/connect 593): live, 1024x768@32, snapshot
+  PNG, ввод «root»+Enter доходит. Кворки 8.05F: HTTPS/443 может молчать
+  (держать карточку на 80), SCCI OE=1633 нет (Error 31), веб-вход 593
+  нестабилен. Страница: knowledge/irmc-s4-ivtp.md (обновлена), index.md.
+
+## [2026-12-09] query | 593: CD не виден — начато «чини монтирование» (не закончено)
+- Симптом: mount из приложения → `[cdmedia] ERR: отклонено (status 3)`; на ОС
+  593 (Proxmox) нет /dev/sr*, новых устройств с загрузки нет.
+- Расшифровка status 3 (из /kvm/media/cdrom.js на BMC): CONNECTION_LOGIN_FAILED
+  (1=accepted, 3=login failed, 5=perm denied, 8=max user). Т.е. НЕ «занято»,
+  а ОТКАЗ АВТОРИЗАЦИИ — наш CDMEDIA-auth (Java-путь, туннель 443) не принят
+  на 8.05F. Текст «другой хост» в s4cmdir.js — неверная трактовка.
+- HTML5-вьюер делает медиа ОТДЕЛЬНЫМ WebSocket **ws://<bmc>:9999/** (не 9667;
+  9666=видео, 9999=медиа, проверено: 9999 OPEN). Handshake: IUSB header(32)
+  + data: opcode 0xF2@41, флаг 0 @IUSBSCSI_PKT_SIZE, токен CString; тот же
+  KVM_TOKEN из kvm_session_token. Затем F1-ACK status=1 → SCSI-цикл (наш
+  SCSI-слой переиспользуется).
+- План: транспорт CDMEDIA поверх WS :9999 (аналогично shim'у видео), auth по
+  образцу cdrom.js; проверить привязку токена к IP (auth с 206r). CFR
+  скачан: /tmp/kilo/cfr.jar. Продолжить завтра.
+
+## [2026-12-09] fix | восстановление после обрыва сессии (IBM APCP + wiki)
+- Прерванная сессия оставила `console-apcp.js` с синтаксической ошибкой:
+  рефакторинг коалесцинга кадров (вынос `_emit()`) оборван — висело
+  `}, 320);`, не объявлены `QUIET_MS=320`/`MAX_MS=500` (жёсткий дедлайн:
+  при непрерывном потоке чанков кадр теперь уходит не позже ~500+320мс).
+  Доделано; `node --check` чист по всем изменённым файлам.
+- Дополнен ingest 8.05F (сделан не был): запись в log.md, строка в index.md.
+- Всё в рабочей копии, не закоммичено (коммит — только по приказу).
+
+## [2026-12-10] fix | виртуальный CD на 8.05F: корень F1=6 найден, транспорт реализован
+- Дамп WS-кадров ретранслятором на plaintext-стороне туннеля (206r): браузер
+  шлёт медиа-BINARY-фреймами (op=0x2, сырой IUSB) → F1=1; наш node —
+  base64-TEXT (op=0x1) → F1=6 + close. Исправлено в `s4cmdir.js`
+  (`_connectWs`: бинарные фреймы).
+- Второй баг: `_sendResponse` копировал только 32-б заголовок → BMC вечно
+  реопрашивал TUR. По `m_cdimage.js` ответ = эхо всего запроса (61 б) +
+  direction 0x80 + status@53 + resultLen@57 (u8/u32) + данные@61.
+- Валидация (прод-путь с 206r, infracontrol остановлен по приказу, затем
+  перезапущен): F1=1, TUR→READ CAPACITY→TOC→READ(10), 57 КБ ISO отдано BMC.
+- Исключено опытами: токен (переиспользование валидно, как у браузера), IP,
+  заголовки WS, HTTP-контекст, наличие видео-сессии. Один слот медиа на BMC
+  (конкуренция прода = грязные опыты).
+- wiki: раздел «Виртуальный носитель на 8.05F» в irmc-s4-ivtp.md переписан
+  (устаревший диагноз удалён); index.md обновлён.
+- Не верифицировано: /dev/sr* на ОС 593 (нет кредов Proxmox).
+- Всё в рабочей копии, НЕ закоммичено (коммит — только по приказу).
+
+## [2026-12-10] perf | KVM: устранена 10-секундная задержка ввода (8.05F WS)
+- Причина №1 (главная): RFB-контракт `onFrame(fb, rects)` — `null` = полный
+  кадр. `ami-soc/index.js` подменял rects полным экраном, а `vnc.js frameCb`
+  терял `null` (становился `[]` → не отправлялось ничего). В браузер уходили
+  только полные кадры 3 МБ (каждые 2–4 с, logs: `update rects=1 full=true
+  3145744`), VPN-канал забивался, эхо клавиш доходило за следующий полный
+  кадр/keyframe (10 с). Исправлено: vnc.js уважает `null`=full; PIII-тайлы
+  кадра (TileXY) отдаются как dirty-прямоугольники (тайл 32×32 ≈ 4 КБ).
+- Причина №2: события аппаратного курсора ([4098]/[4099]) вызывали onFrame,
+  хотя fb не менялся (композитинг `_drawCursor` не подключён) — каждое
+  движение мыши = полный кадр. Убраны.
+- Причина №3 (реконнект при смене вкладок): `showConsole` переносил
+  noVNC-iframe между `#cvwrap`/`#cvwrap2`; перенос iframe в DOM = его
+  перезагрузка = noVNC-reconnect. iframe теперь живут постоянно в fixed-оверлее
+  `#novncHost`, который накладывается на активную площадку (resize/scroll
+  перепозиционируют, fullscreen идёт по хосту).
+- Не деплоено на 206r (перезапуск/деплой — по приказу).

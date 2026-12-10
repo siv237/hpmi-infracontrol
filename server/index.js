@@ -761,7 +761,13 @@ const server = http.createServer(async (req, res) => {
     if (!plat || !plat.impl || typeof plat.impl.createMedia !== 'function') {
       throw new Error('платформа не поддерживает виртуальные носители (нет модуля createMedia)');
     }
-    const sessionCfg = await plat.impl.login(conn, SDK);
+    // WS-ветка (HTML5 8.05F): переиспользуем токен живой KVM-сессии —
+    // новый GET /kvm_session_token перевыпускает токен и может выбить
+    // видео-канал; вьювер держит один токен на видео+медиа.
+    const live = kvmClientForHost(host);
+    const sessionCfg = (live && live.cfg && live.cfg.transport === 'ws' && live.cfg.kvmToken)
+      ? { ...live.cfg, host }
+      : await plat.impl.login(conn, SDK);
     if (activeCmdir) { try { activeCmdir.close(); } catch {} activeCmdir = null; }
     const c = plat.impl.createMedia(sessionCfg, { isoPath: iso.isoPath(isoId) }, SDK);
     activeCmdir = c;

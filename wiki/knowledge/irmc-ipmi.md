@@ -56,10 +56,10 @@ cpu/memory/watchdog/critical/other; уровни: critical/warning/info.
 
 ## Проверено (живой iRMC S2 5.76A, `ipmitool lanplus`)
 
-- UDP 623 и 664 на 10.67.17.101 **открыты**, RMCP+ отвечает.
+- UDP 623 и 664 на BMC-S2 **открыты**, RMCP+ отвечает.
 - Температуры SDR: Ambient 21°C, Systemboard 38–39°C, CPU1 38–40°C, CPU2
   40–42°C (пустые слоты — «No Reading»); кулеры FAN1–5 SYS 3960–4080 RPM.
-- 10.111.17.5 (dgk24srv040): 6+14 сенсоров, CPU2=59°C (замечаем перегрев).
+- HOST-040 (HOST-040): 6+14 сенсоров, CPU2=59°C (замечаем перегрев).
 
 Смежное: AVR-протокол — `irmc-protocol.md`; проброс ISO — `irmc-storage.md`;
 общий замысел/заморозка — `ROADMAP.md` п.5.

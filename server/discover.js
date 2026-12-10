@@ -255,7 +255,16 @@ export async function s4Session(cfg) {
   if (!s4) return null;
   const page = await get(secure, host, port, s4.pagePath, { 'User-Agent': 'Mozilla/5.0' });
   const link = /href="(avr\.jnlp\?[^"]+)"/i.exec(page.body || '');
-  if (!link) throw new Error('S4: вход прошёл, но avr.jnlp на странице не найден');
+  if (!link) {
+    // Нет Java-точки avr.jnlp. На fw 8.05F AVR заменён HTML5-вьюером
+    // «PILOT 3 KVM» (/kvm/index.html) с транспортом IVTP-over-WebSocket :9666.
+    // Если страница ведёт на него — уходим на WS-ветку вместо ошибки.
+    if (/kvm\/index\.html/i.test(page.body || '')) {
+      const ws = await s4Html5Session(cfg, s4);
+      if (ws) return ws;
+    }
+    throw new Error('S4: вход прошёл, но avr.jnlp на странице не найден');
+  }
   const j = await get(secure, host, port, '/' + link[1].replace(/&amp;/g, '&'), { 'User-Agent': 'Mozilla/5.0' });
   const argsS4 = {};
   // S4-аргументы идут ПАРАМИ: <argument>-kvmtoken</argument><argument>VAL</argument>
@@ -280,6 +289,36 @@ export async function s4Session(cfg) {
     webcookie: argsS4.webcookie || '',
     httpdata: '', digest: '',
     s4Sid: s4.sid, // метка S4-сессии
+  };
+}
+
+// HTML5-вьюер iRMC S4 (fw 8.05F): авторизация KVM-сессии для WS-ветки.
+// GET /kvm_session_token?sid=<sid> → HTML с JSON внутри <div id="contentArea">:
+//   {"KVM_TOKEN":"…","RECONNECT":1,"CLIENT_IP":"<ip видимый BMC>"}.
+// KVM_TOKEN привязан к IP, с которого идёт WS-соединение (тот же хост, что
+// и HTTP-запрос) — потому токен берём здесь же, где потом открываем WS.
+async function s4Html5Session(cfg, s4) {
+  const { host, username, port = 80, secure = false } = cfg;
+  const t = await get(secure, host, port, '/kvm_session_token?sid=' + encodeURIComponent(s4.sid), { 'User-Agent': 'Mozilla/5.0' });
+  const ca = /id=["']contentArea["'][^>]*>([\s\S]*?)<\/div>/i.exec(t.body || '');
+  let tok = null;
+  if (ca) { try { tok = JSON.parse(ca[1].trim()); } catch { tok = null; } }
+  if (!tok || !tok.KVM_TOKEN) return null;
+  console.log('[s4] HTML5/WS-сессия ok, sid:', s4.sid.slice(0, 6) + '…, token:', String(tok.KVM_TOKEN).slice(0, 6) + '…');
+  return {
+    host, username,
+    transport: 'ws',                 // выбор транспорта в IvtpClient.start()
+    wsPort: 9666,
+    mediaPort: 9999,                 // медиа WS HTML5-вьювера (media/script.js)
+    wsSecure: !!secure,              // ws:// при http-странице, wss:// при https
+    kvmToken: String(tok.KVM_TOKEN),
+    clientIp: String(tok.CLIENT_IP || ''),
+    reconnect: Number(tok.RECONNECT || 0),
+    webcookie: '',                   // FTS-путь: web_cookie пуст (GET_WEB_TOKEN = 35 нулей)
+    s4Sid: s4.sid,
+    // поля Java-пути — пусты (не используются в WS-ветке)
+    kvmtoken: '', kvmPort: port, kvmSecure: !!secure, webSecurePort: 443,
+    httpdata: '', digest: '',
   };
 }
 

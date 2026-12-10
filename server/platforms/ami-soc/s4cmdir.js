@@ -7,8 +7,10 @@
 //      JVIEWER CDMEDIA cookie <webcookie>\r\n\r\n   -> HTTP/1.1 200 OK
 //   2. SendAuth_SessionToken: IUSBHeader(128) + sessionToken (offset 62),
 //      байт 0xF2@41, deviceNo@23.
-//   3. BMC отвечает кадром opcode=0xF1(241) connectionStatus: 1=ok,
-//      5=уже у другой машины (m_otherIP), 8=занят.
+//   3. BMC отвечает кадром opcode=0xF1(241) connectionStatus (cdrom.js):
+//      1=accepted, 3=login failed (отказ токена), 5=perm denied, 8=max user.
+//      HTML5 (fw 8.05F): транспорт — WebSocket :9999 (transport:'ws'),
+//      Java-туннель на 8.05F даёт status 3.
 //   4. Дальше пошаговый SCSI: TUR(0)/READ CAPACITY(37)/READ(10)=40/
 //      READ(12)=168/READ TOC(67)/EJECT(27); данные = побайтная копия ISO.
 //
@@ -85,6 +87,8 @@ export class S4Cmdir {
     this.instance = cfg.cdnum ?? 0; // CDDevice_no
     this.nBytes = 0;
     this.seenCmd = 0;
+    this._ws = null;
+    this._wsmode = 'binary';
   }
 
   async openIso() {
@@ -97,13 +101,15 @@ export class S4Cmdir {
 
   async start() {
     await this.openIso();
-    await this._connectTunnel();
+    if (this.cfg.transport === 'ws') await this._connectWs();
+    else await this._connectTunnel();
+    this.running = true;
     this.ready = true;
     this.startedMs = Date.now();
     this._statTs = this.startedMs;
     this._statBytes = 0;
-    this._bps = 0;
     if (this.events.onStatus) this.events.onStatus('cdmedia:connected');
+    if (this.cfg.transport === 'ws') this._sendAuthWs();
   }
 
   // Свои метрики (S4-схема; НЕ связаны с M2/S2). bytes — реально отдано ISO
@@ -169,6 +175,79 @@ export class S4Cmdir {
     sock.on('data', onData);
   }
 
+  // ---- WS-транспорт медиа (HTML5-вьювер iRMC 8.05F) -------------------------
+  // media-socket.js: WebSocket ws(s)://<bmc>:9999/ субпротоколы ["binary",
+  // "base64"], binaryType=arraybuffer. Handshake не нужен — сразу auth-кадр
+  // (cdrom.js authenticate), далее те же IUSB-кадры, что в Java-пути.
+  async _connectWs() {
+    const { host, mediaPort = 9999, wsSecure = false } = this.cfg;
+    const { WebSocket } = await import('ws');
+    const scheme = wsSecure ? 'wss' : 'ws';
+    const url = `${scheme}://${host}:${Number(mediaPort)}/`;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const ws = new WebSocket(url, ['binary', 'base64'], {
+        rejectUnauthorized: false, minVersion: 'TLSv1', handshakeTimeout: 12000,
+        origin: `${wsSecure ? 'https' : 'http'}://${host}`,
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+      });
+      this._ws = ws;
+      this.sock = {
+        write: (b) => { try { this._wsmode === 'base64' ? ws.send(b.toString('base64')) : ws.send(b); } catch {} },
+        destroy: () => { try { ws.close(); } catch {} },
+      };
+      const fail = (e) => {
+        if (settled) return; settled = true;
+        this.events.onError?.(String(e && e.message || e));
+        reject(e);
+      };
+      ws.on('open', () => {
+        // Проверено на живом 593 (дамп кадров ретранслятором): браузер шлёт
+        // медиа-кадры БИНАРНЫМИ WS-фреймами (op=0x2) с сырыми байтами IUSB, и
+        // BMC принимает auth (F1=1). Base64-текст (op=0x1) BMC отвергает (F1=6).
+        // Приём: авто по типу фрейма (BMC отвечает бинарно).
+        this._wsmode = 'binary';
+        if (!settled) { settled = true; resolve(); }
+      });
+      ws.on('message', (data, isBinary) => {
+        let buf;
+        try { buf = isBinary ? Buffer.from(data) : Buffer.from(String(data), 'base64'); }
+        catch { return; }
+        this._onData(buf);
+      });
+      ws.on('close', () => { if (this.running) this.events.onExit?.(); });
+      ws.on('error', (e) => fail(e));
+    });
+  }
+
+  // auth-кадр медиа — байт-в-байт как cdrom.js authenticate():
+  //   буфер = slice(0, len+1), len = 62+32+98 = 192 → 193 байт;
+  //   opcode 0xF2 @41; @62 флаг 0 + KVM_TOKEN CString (остаток — нули);
+  //   instance@23 = CDDeviceNo.
+  //   Чекаст ДВУХПРОХОДНОЙ (как в браузере — BMC иначе даёт status 6):
+  //     1) IUSBHeader(len=192).write → c1 = -(сумма всего буфера, dataLen=192);
+  //     2) после правок IUSBSCSI.writePacket → header.write(dataLen=161)
+  //        ПИШЕТ c1 в [11] и пересчитывает: c2 = -(сумма, включая c1).
+  //   Наш однопроходный чекаст BMC отвергал (F1 status 6, канал закрывался).
+  _sendAuthWs() {
+    const token = String(this.cfg.kvmtoken || this.cfg.kvmToken || '');
+    const TOTAL = 62 + IUSB_HDR + 98 + 1;           // 193 — как slice(0, len+1)
+    const buf = Buffer.alloc(TOTAL);
+    iusbHeader({ dataLen: TOTAL - 1, instance: this.instance }).copy(buf);
+    checksum(buf);                                    // c1 (dataLen=192)
+    buf[41] = 0xf2;
+    buf[62] = 0;
+    buf.write(token, 63, 'latin1');
+    buf[23] = this.instance;
+    const h2 = iusbHeader({ dataLen: TOTAL - IUSB_HDR, instance: this.instance });
+    h2[11] = buf[11];                                 // header.write пишет c1 в [11]
+    h2.copy(buf, 0, 0, IUSB_HDR);
+    checksum(buf);                                    // c2 (dataLen=161, с c1 в сумме)
+    if (process.env.IRMC_DEBUG === '1') console.log('[tx-auth]', buf.toString('hex'));
+    this.sock.write(buf);
+    if (this.events.onStatus) this.events.onStatus('cdmedia:auth-sent');
+  }
+
   // SendAuth_SessionToken (CDROMRedir): IUSBHeader(128) в буфере limit=160
   // (sessionTokenType==0). Токен = kvmToken (m_session_token = encToken),
   // НЕ webcookie. Раскладка (position в буфере, header 32б,	data-слой +32):
@@ -227,7 +306,13 @@ export class S4Cmdir {
         if (this.events.onSession) this.events.onSession({ ok: true, instance: this.instance });
       } else {
         const other = data.subarray(31, 55).toString('latin1').trim();
-        this.events.onError?.(`cdmedia: отклонено (status ${data[30]})${other ? ', другой хост: ' + other : ''}`);
+        // cdrom.js: 3=LOGIN_FAILED (отказ авторизации токена), 5=PERM_DENIED,
+        // 8=MAX_USER. 6 нигде не определён и есть ОТКАЗ (BMC закрывает WS):
+        // на живом 593 возникал только при base64-текстовых WS-фреймах —
+        // с бинарными фреймами auth всегда даёт 1 (см. wiki irmc-s4-ivtp.md).
+        // («другой хост» при status 3 — ложная трактовка, см. wiki)
+        const WHY = { 3: 'отказ авторизации (login failed)', 5: 'нет прав (perm denied)', 6: 'отказ (проверь бинарные WS-фреймы)', 8: 'достигнут лимит пользователей' };
+        this.events.onError?.(`cdmedia: отклонено (status ${data[30]}${WHY[data[30]] ? ': ' + WHY[data[30]] : ''})${other ? ', другой хост: ' + other : ''}`);
       }
       return;
     }
@@ -289,7 +374,7 @@ export class S4Cmdir {
       await this.file.read(out, 0, out.length, startLba * CD_BLOCK);
       this.nBytes += CD_BLOCK * n;
     }
-    return { status: 0, data: out, resultLen: out.length };
+    return { status: 0, data: out, resultLen: out.length, u32: true };
   }
 
   _readToc() {
@@ -315,25 +400,27 @@ export class S4Cmdir {
   //   затем status@53..56, результат-длина@57, данные@61; limit = dataLen+61;
   //   header.dataPacketLen = (dataLen+61) - 32; direction формит IUSBSCSI->128.
   _sendResponse(res, frame) {
-    const dataLen = (res.data ? res.data.length : 0) + 61;   // общий payload с src
+    const dataLen = (res.data ? res.data.length : 0) + 61;   // итог = 61 + данные (как CDImage: 61+dataLength)
     const buf = Buffer.alloc(dataLen);
-    // 1) копия заголовка запроса (0..31), чтобы сохранить sequence/instance/etc
-    if (frame && frame.length >= IUSB_HDR) frame.copy(buf, 0, 0, IUSB_HDR);
-    // 2) свой заголовок на месте направления/длины данных:
-    //    direction=128 (форс IUSBSCSI.writePacket), dataPacketLen = из CDImage
-    buf[19] = 0x80;                          // direction = 128
-    // 3) status-блок @53..56 (SCSIStatusPacket)
+    // 1) копия ВСЕГО запроса (не только заголовка): CDImage.executeSCSICmd делает
+    //    response = полная копия request (SCI-слой с opcode/LBA/полями сохраняется),
+    //    затем правит направление/статус/данные. Копия только 32б ломала TUR-цикл.
+    if (frame && frame.length) frame.copy(buf, 0, 0, Math.min(frame.length, 61));
+    // 2) направление ответа:
+    buf[19] = 0x80;                          // direction = 128 (форс IUSBSCSI.writePacket)
+    // 3) status-блок @53..56 (SCSIStatusPacket / setErrorStatus)
     buf[53] = res.status || 0;
     buf[54] = res.senseKey ?? 0;
     buf[55] = res.senseCode ?? 0;
     buf[56] = res.senseCodeQ ?? 0;
-    // 4) результат-длина @57 (для READ CAPACITY 8; для READ = bytes)
-    buf.writeUInt32LE(res.resultLen ?? (res.data ? res.data.length : 0), 57);
+    // 4) длина результата @57: uint8 (TUR/CAP/TOC) или uint32 (READ) — как в CDImage
+    const rl = res.resultLen ?? (res.data ? res.data.length : 0);
+    if (res.u32) buf.writeUInt32LE(rl >>> 0, 57); else buf[57] = rl & 0xff;
     // 5) данные @61
     if (res.data && res.data.length) res.data.copy(buf, 61);
-    // 6) dataPacketLen в заголовке = (dataLen+61) - 32 (как CDImage limit(dataLen+61))
+    // 6) dataPacketLen в заголовке = (61+dataLen) - 32
     buf.writeUInt32LE((dataLen - IUSB_HDR) >>> 0, 12);
-    // 7) чекист по всему кадру
+    // 7) чекаст по всему кадру
     checksum(buf);
     if (this.events.onResp) this.events.onResp(buf.length, buf.toString('hex'));
     this.sock.write(buf);

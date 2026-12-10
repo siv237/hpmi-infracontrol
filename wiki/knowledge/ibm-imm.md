@@ -1,10 +1,10 @@
 # IBM System x IMM/IMM2 (Avocent KVM) — платформа
 
-Живой BMC: **10.67.17.17**. Прошивка BMC **8.41**, IPMI 2.0, mfg id 20301
+Живой BMC: **BMC-IMM**. Прошивка BMC **8.41**, IPMI 2.0, mfg id 20301
 («IBM eServer X»), productId `0x0144`, board `80Y9299` (2012). Модуль:
 `server/platforms/ibm-imm/` (probe-only).
 
-## Что за железо (10.67.17.17)
+## Что за железо (BMC-IMM)
 
 - **Веб** — только HTTPS:443 (Dojo-UI IBM IMM: `/designs/imm/…`, `ibmdojo`,
   `imm.layer-login`). HTTP:80 порт открыт, но на HTTP не отвечает.
@@ -21,7 +21,7 @@
 - **JAR вьювера** — `/designs/imm/aessrp/avctIBMViewer__V030321.jar` (+ нативные
   `avctKVMIO*`/`avctVMAPI*`); качается **без авторизации** (1.17 МБ).
   Скачан в `raw/avctIBMViewer__V030321.jar` (обфусцированные классы `a/a/…`).
-  Образец JNLP — `raw/viewer(10.67.17.17@…).jnlp`.
+  Образец JNLP — `raw/viewer(BMC-IMM@…).jnlp`.
 
 ## Статус модуля
 

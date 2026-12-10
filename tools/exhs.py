@@ -1,7 +1,7 @@
 from scapy.all import rdpcap, TCP, IP
 import sys
 pkts=rdpcap(sys.argv[1] if len(sys.argv)>1 else '/tmp/kilo/urs2.pcap')
-BMC='10.67.17.101'
+BMC='BMC-S2'
 ev=[]
 for p in pkts:
     if not(p.haslayer(IP) and p.haslayer(TCP)): continue

@@ -180,7 +180,7 @@ set -euo pipefail
 
 # ---------- пакеты ----------
 if [ "$INSTALL_PKGS" = 1 ]; then
-  echo "[deploy] dnf install (офлайн-репозитории DGK/base/updates)..."
+  echo "[deploy] dnf install (офлайн-репозитории (локальные: внутр./base/updates))..."
   PKGS="nodejs npm unzip gcc gcc-c++ make"
   [ "$NGINX_ENABLED" = 1 ] && PKGS="$PKGS nginx"
   [ "$INSTALL_NODEJS_DEVEL" = 1 ] && PKGS="$PKGS nodejs-devel"

@@ -1,7 +1,7 @@
 from scapy.all import rdpcap, TCP, IP
 import sys, json
 pkts=rdpcap(sys.argv[1])
-BMC='10.67.17.101'
+BMC='BMC-S2'
 ev=[]
 for p in pkts:
     if not(p.haslayer(IP) and p.haslayer(TCP)): continue

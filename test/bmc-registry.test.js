@@ -9,14 +9,14 @@ test('bmc-registry: S2/S4/S3/generic матчатся по сигнатуре', 
   assert.equal(s2.module.id, 'fujitsu-irmc-s2');
   assert.ok(s2.matched);
 
-  const s4 = matchBmcModule({ realm: 'iRMC S4@iRMCdgk51srv042', title: '... iRMC S4 Web Server ...', ipmiOk: true });
+  const s4 = matchBmcModule({ realm: 'iRMC S4@iRMCs4test', title: '... iRMC S4 Web Server ...', ipmiOk: true });
   assert.equal(s4.module.id, 'fujitsu-irmc-s4');
   assert.ok(s4.matched);
   // S4: честные caps — веб-инвентаря нет (form-вход не реализован)
   assert.ok(s4.module.caps.includes(CAP.IPMI_LAN));
   assert.ok(!s4.module.caps.includes(CAP.WEB_INVENTORY));
 
-  const s3 = matchBmcModule({ realm: 'iRMC S3-2 DGK', title: null, ipmiOk: true });
+  const s3 = matchBmcModule({ realm: 'iRMC S3-2 TEST', title: null, ipmiOk: true });
   assert.equal(s3.module.id, 'fujitsu-irmc-s3plus');
 
   const generic = matchBmcModule({ realm: null, title: null, manufacturer: 'Supermicro', ipmiOk: true });

@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<jnlp spec="1.0+" codebase="http://irmcdgk51srv042.dgk.ru/" >
+<jnlp spec="1.0+" codebase="http://irmc-s4-test.example/" >
 <information>
   <title>iRMC S4 Advanced Video Redirection Viewer</title>
   <vendor>Fujitsu Technology Solutions</vendor>
@@ -63,7 +63,7 @@
 <argument>-apptype</argument>
 <argument>JViewer</argument>
 <argument>-hostname</argument>
-<argument>irmcdgk51srv042.dgk.ru</argument>
+<argument>irmc-s4-test.example</argument>
 <argument>-kvmtoken</argument>
 <argument>cNksIJxvdlepMakC</argument>
 <argument>-kvmsecure</argument>
@@ -99,6 +99,6 @@
 <argument>-oemfeatures</argument>
 <argument>7</argument>
 <argument>-oemtitle</argument>
-<argument>administrator@iRMCdgk51srv042</argument>
+<argument>administrator@iRMCs4test</argument>
 </application-desc>
 </jnlp>

@@ -41,11 +41,13 @@ const IVTP = {
   GET_USB_MOUSE_MODE: 10, GET_FULL_SCREEN: 11,
   VALIDATE_VIDEO_SESSION: 18, VALIDATE_VIDEO_SESSION_RESPONSE: 19,
   GET_KEYBD_LED: 20, GET_WEB_TOKEN: 21, SESSION_ACCEPTED: 23,
+  CONNECTION_ALLOWED: 23,   // = SESSION_ACCEPTED (0x17): HTML5/WS — BMC шлёт первым,
+                            // после него клиент слаёт GET_WEB_TOKEN + VALIDATE
   MEDIA_REDIR_STATE: 24,
   VIDEO_FRAGMENT: 25, SET_MOUSE_MODE: 28, POWER_STATUS: 34,
   CONF_SERVICE_STATUS: 37, MOUSE_MEDIA_INFO: 38, GET_ACTIVE_CLIENTS: 39,
   GET_USER_MACRO: 40, KVM_SHARING: 51, MEDIA_LICENSE_STATUS: 53,
-  KVM_DISCONNECT: 54, SET_KBD_LANG: 55,
+  KVM_DISCONNECT: 54, SET_KBD_LANG: 55, KEEP_ALIVE: 57, // 0x39 — HTML5 keepalive каждые 3с
   // SOC-расширения (SOCIVTPPktHdr): палитра/атрибуты/аппаратный курсор
   XCURSOR: 4098, CURSOR_POS: 4099,
 };
@@ -145,6 +147,8 @@ export class IvtpClient {
     this.state = 'tunnel';           // tunnel -> hello -> live
     this._frameBuf = Buffer.alloc(0);
     this._fragRemain = 0;
+    this._prevComplete = true;    // HTML5/WS: след. 0x19 — начало нового кадра
+    this._hdrBuf = null;          // HTML5/WS: 34-б заголовок текущего кадра
     this._seq = 0;
     this._closed = false;
     this._iaTimer = null;
@@ -152,11 +156,103 @@ export class IvtpClient {
     this._keys = new Set();
     this._mx = 0; this._my = 0; this._mbtn = 0; this._mwheel = 0;
     this._cursor = { mode: 0, pal: [], map: null, pos: null, dirty: false };
+    // WS-транспорт (HTML5-вьюер iRMC 8.05F): this.sock — shim над WebSocket,
+    // совместимый с net/tls (write/destroy), поэтому весь протокол (парсер,
+    // кодеки, HID) работает без изменений.
+    this._ws = null;          // экземпляр WebSocket (ws)
+    this._wsmode = 'binary';  // выбранный субпротокол: 'binary' | 'base64'
+    this._kaTimer = null;     // keepalive-таймер (HTML5)
   }
 
   async start() {
-    await this._connectTunnel();
-    this._hello();
+    if (this.cfg.transport === 'ws') {
+      await this._connectWs();
+      // HTML5-вьюер после открытия ничего не шлёт: ждёт [23] CONNECTION_ALLOWED
+      // от BMC, затем шлёт GET_WEB_TOKEN + VALIDATE (см. _onPkt).
+    } else {
+      await this._connectTunnel();
+      this._hello();
+    }
+  }
+
+  // ---- WS-транспорт (HTML5 KVM, iRMC S4 fw 8.05F) --------------------------
+  // videosocket.js: new WebSocket(ws_proto+ip+":9666/",["binary","base64"]),
+  // binaryType=arraybuffer. Порт 9666 пускает анонимно (handshake без sid/
+  // cookie); авторизация — KVM_TOKEN внутри IVTP VALIDATE_VIDEO_SESSION.
+  async _connectWs() {
+    const { host, wsPort = 9666, wsSecure = false } = this.cfg;
+    const { WebSocket } = await import('ws');
+    const scheme = wsSecure ? 'wss' : 'ws';
+    const url = `${scheme}://${host}:${Number(wsPort)}/`;
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const ws = new WebSocket(url, ['binary', 'base64'], {
+        rejectUnauthorized: false, minVersion: 'TLSv1',
+        handshakeTimeout: 12000,
+        origin: `${wsSecure ? 'https' : 'http'}://${host}`,
+        headers: { 'User-Agent': 'Mozilla/5.0' },
+      });
+      this._ws = ws;
+      // shim: этот.sock.write/destroy → ws.send/close (протокол не меняется)
+      this.sock = {
+        write: (b) => { try { this._wsmode === 'base64' ? ws.send(b.toString('base64')) : ws.send(b); } catch {} },
+        destroy: () => { try { ws.close(); } catch {} },
+      };
+      const fail = (e) => {
+        if (settled) return; settled = true;
+        this.events.onError?.(String(e && e.message || e));
+        this.events.onExit?.(); reject(e);
+      };
+      ws.on('open', () => {
+        this._wsmode = ws.protocol === 'base64' ? 'base64' : 'binary';
+        if (DEBUG) console.log('[ivtp-ws] open', url, 'proto=' + (ws.protocol || 'base64'));
+        if (!settled) { settled = true; resolve(); }
+      });
+      ws.on('message', (data, isBinary) => {
+        let buf;
+        try { buf = isBinary ? Buffer.from(data) : Buffer.from(String(data), 'base64'); }
+        catch { return; }
+        this._onData(buf);
+      });
+      ws.on('close', () => { if (!this._closed) this.events.onExit?.(); });
+      ws.on('error', (e) => { fail(e); });
+    });
+  }
+
+  // Рукопожатие HTML5 (videosocket.js startRead, case CMD_CONNECTION_ALLOWED):
+  //   [21 GET_WEB_TOKEN] hdr(21,0x23=35) + web_cookie (FTS-путь: пусто → 35 нулей)
+  //   [18 VALIDATE_VIDEO_SESSION] 373б: flag(1)=0 + token CString→129
+  //        + clientIP CString→65 + uname CString→129 + mac CString→49
+  _helloWs() {
+    const kvmtoken = String(this.cfg.kvmToken || this.cfg.kvmtoken || '');
+    const clientIp = String(this.cfg.clientIp || '');
+    const uname = String(this.cfg.kvmUser || 'Megatrends.com/administrator');
+    const mac = String(this.cfg.kvmMac || 'AA-FF-77-DD-99-66');
+    const webcookie = this.cfg.webcookie ? Buffer.from(String(this.cfg.webcookie), 'latin1') : null;
+    // RECONNECT=1 (из /kvm_session_token): вьюер шлёт пакет type=0 (0x00) перед
+    // GET_WEB_TOKEN — им клиент заявляет зарезервированную KVM-сессию. Без него
+    // BMC валидирует канал, но не привязывает к нему видеопоток (кадров нет).
+    if (Number(this.cfg.reconnect || 0)) this.sock.write(ivtpHdr(0x00, 0));
+    // [21] GET_WEB_TOKEN: размер заголовка жёстко 0x23=35 (как у вьюера)
+    const wc = Buffer.alloc(35, 0);
+    if (webcookie) webcookie.subarray(0, 35).copy(wc);
+    this.sock.write(Buffer.concat([ivtpHdr(IVTP.GET_WEB_TOKEN, 35), wc]));
+    // [18] VALIDATE_VIDEO_SESSION (373б)
+    const body = Buffer.alloc(373, 0);
+    body[0] = 0; // tokenType = WEB
+    body.write(kvmtoken, 1, 128, 'latin1');
+    body.write(clientIp, 130, 64, 'latin1');
+    body.write(uname, 195, 128, 'latin1');
+    body.write(mac, 324, 48, 'latin1');
+    this.sock.write(Buffer.concat([ivtpHdr(IVTP.VALIDATE_VIDEO_SESSION, 373), body]));
+    this.state = 'hello';
+  }
+
+  _startKeepAlive() {
+    if (this._kaTimer) return;
+    this._kaTimer = setInterval(() => {
+      try { this.sock?.write(ivtpHdr(IVTP.KEEP_ALIVE, 0)); } catch {}
+    }, 3000);
   }
 
   _connectTunnel() {
@@ -265,20 +361,34 @@ export class IvtpClient {
   }
 
   _onPkt(h, body) {
+    if (DEBUG) console.log('[ivtp] rx type=0x' + h.type.toString(16) + ' size=' + h.size + ' status=' + h.status);
     switch (h.type) {
       case IVTP.VIDEO_FRAGMENT: this._onFragment(body); break;
+      case IVTP.CONNECTION_ALLOWED:
+        // HTML5/WS: BMC открыл канал (анонимный handshake принят) — теперь
+        // можно авторизоваться токеном. В Java-пути (CONNECT-туннель) этот
+        // пакет не встречается; шлём рукопожатие только в WS-режиме.
+        if (this._ws && this.state === 'tunnel') this._helloWs();
+        break;
       case IVTP.VALIDATE_VIDEO_SESSION_RESPONSE:
         if (h.status === 0 || h.status === 1) {
           this.state = 'live';
           this.events.onStatus?.('session:valid');
-          // JViewer-последовательность после валидации (OnValidVideoSession):
-          // [51] lockscreen=2, [34] power, [40] macro, [11] полный экран.
-          // ВНИМАНИЕ: [28] SET_MOUSE_MODE и [55] SET_KBD_LANG с payload 0
-          // BMC воспринимает как ошибку и рвёт TCP через ~1.5с — не слать!
-          this.sock?.write(Buffer.concat([ivtpHdr(51, 1, 0), Buffer.from([2])]));
-          this.sock?.write(ivtpHdr(34, 0));
-          this.sock?.write(ivtpHdr(40, 0));
-          this.sock?.write(ivtpHdr(IVTP.GET_FULL_SCREEN, 0));
+          if (this._ws) {
+            // HTML5-вьюер: после валидации только keepalive [57]/3с + один
+            // полный экран (BMC сам пушит кадры). Без [51]/[34]/[40] как у Java.
+            this._startKeepAlive();
+            this.sock?.write(ivtpHdr(IVTP.GET_FULL_SCREEN, 0));
+          } else {
+            // JViewer-последовательность после валидации (OnValidVideoSession):
+            // [51] lockscreen=2, [34] power, [40] macro, [11] полный экран.
+            // ВНИМАНИЕ: [28] SET_MOUSE_MODE и [55] SET_KBD_LANG с payload 0
+            // BMC воспринимает как ошибку и рвёт TCP через ~1.5с — не слать!
+            this.sock?.write(Buffer.concat([ivtpHdr(51, 1, 0), Buffer.from([2])]));
+            this.sock?.write(ivtpHdr(34, 0));
+            this.sock?.write(ivtpHdr(40, 0));
+            this.sock?.write(ivtpHdr(IVTP.GET_FULL_SCREEN, 0));
+          }
         } else {
           this.events.onError?.('S4: валидация сессии отклонена (status=' + h.status + ')');
           this.close();
@@ -290,6 +400,11 @@ export class IvtpClient {
         this.sock?.write(ivtpHdr(IVTP.GET_FULL_SCREEN, 0));
         break;
       case IVTP.GET_USB_MOUSE_MODE: break;    // [10] текущий mouse-mode — игнор
+      case IVTP.GET_KEYBD_LED:
+        // [20] KBD_LED_RECVD: HTML5-вьюер отвечает RESUME [6] — BMC после этого
+        // начинает слать видеопоток. В Java-пути не требуется (там [51]/[11]).
+        if (this._ws) this.sock?.write(ivtpHdr(IVTP.RESUME, 0));
+        break;
       case IVTP.CONF_SERVICE_STATUS: break;   // [37] какие виртуальные носители есть
       case IVTP.MEDIA_LICENSE_STATUS: break;  // [53] статус лицензии медиа
       case IVTP.MOUSE_MEDIA_INFO: break;      // [38] кол-ва инстансов
@@ -332,7 +447,9 @@ export class IvtpClient {
     const y = body.readInt32LE(16);
     this._cursor.pos = enable ? { x, y } : null;
     this._cursor.dirty = true;
-    this.events.onFrame?.(this.fb, null);
+    // onFrame НЕ шлём: fb от позиции курсора не меняется (композитинг
+    // _drawCursor не подключён), а раньше каждое движение мыши гнало
+    // полный кадр 3 МБ по VPN-каналу.
   }
 
   // [4098] HardwareCursor (до 3125б, Read_data): mode(1) pos_x(2) pos_y(2)
@@ -362,7 +479,7 @@ export class IvtpClient {
       map.push(row);
     }
     this._cursor = { mode, pal, map, pos: { x: px, y: py }, dirty: true };
-    this.events.onFrame?.(this.fb, null);
+    // onFrame не шлём — см. комментарий в _onCursorPos.
   }
 
   // Композитинг курсора в fb (вызывается из fb()/снапшота до выдачи пикселей):
@@ -413,6 +530,7 @@ export class IvtpClient {
   // финальный: fragNum&0x8000. Пропущенное начало (без 0-фрагмента) —
   // дропаем до следующего полного кадра.
   _onFragment(body) {
+    if (this._ws) return this._onFragmentWs(body);
     if (body.length < 2) return;
     const fragNum = body.readInt16LE(0);
     const payload = body.subarray(2);
@@ -424,9 +542,32 @@ export class IvtpClient {
     if (isLast) this._onFrame(this._frameBuf);
   }
 
+  // HTML5/WS-сборка кадра (videosocket.js CMD_VIDEO_PACKETS): BMC НЕ выставляет
+  // бит 0x8000 на последнем фрагменте — кадр завершается по размеру:
+  //   первый пакет кадра = fragNum(2) + SOCFrameHdr(34) + часть пикселей;
+  //   следующие = fragNum(2) + пиксели. Готов, когда сумма пикселей == hdr.frameSize.
+  _onFragmentWs(body) {
+    if (body.length < 2) return;
+    const payload = body.subarray(2);
+    if (this._prevComplete) {
+      if (payload.length < 34) return;
+      this._hdrBuf = Buffer.from(payload.subarray(0, 34));
+      this._frameBuf = Buffer.from(payload.subarray(34));
+      this._prevComplete = false;
+    } else {
+      this._frameBuf = Buffer.concat([this._frameBuf, payload]);
+    }
+    const f = this._frameHdr(this._hdrBuf);
+    if (f.frameSize > 0 && this._frameBuf.length >= f.frameSize) {
+      this._prevComplete = true;
+      this._onFrame(Buffer.concat([this._hdrBuf, this._frameBuf.subarray(0, f.frameSize)]));
+    }
+  }
+
   _onFrame(raw) {
     if (raw.length < 34) return;
     const f = this._frameHdr(raw);
+    if (DEBUG) console.log(`[ivtp] FRAME comp=${f.compressionType} bytesPP=${f.bytesPP} frameSize=${f.frameSize} ${f.resX}x${f.resY} raw=${raw.length}`);
     // Мусорные/неполные кадры отбрасываем (как JViewer.onResolutionChange)
     if (f.resX < 300 || f.resX > 1920 || f.resY < 200 || f.resY > 1200) return;
     if (this._blank) {
@@ -439,8 +580,8 @@ export class IvtpClient {
     // PIII-путь (comp 8/10): тайлы + планарные пиксели (VESA32FrameHndlr
     // .handleTileData_PIII). Иной формат — старые план-обработчики ниже.
     if (f.compressionType === 8 || f.compressionType === 10) {
-      this._blitPIII(raw, f);
-      this.events.onFrame?.(this.fb, null);
+      const rects = this._blitPIII(raw, f);
+      this.events.onFrame?.(this.fb, rects);
       return;
     }
     let pixels;
@@ -505,9 +646,13 @@ export class IvtpClient {
     const pB = 0, pG = n8, pR = 2 * n8, pA = 3 * n8;
     const px = this.fb.pix;
     const fw = this.fb.width, fh = this.fb.height;
+    // Список тайлов = готовый dirty-регион кадра: отдаём его в RFB-мост
+    // вместо полного экрана (VPN-канал: 32×32-тайл ≈ 4 КБ против 3 МБ).
+    const rects = [];
     for (let t = 0; t < tileCnt; t++) {
       const row = raw[36 + t * 2], col = raw[37 + t * 2]; // TileXY_PIII(row,col)
       const tx = col * 32, ty = row * 32;
+      if (tx < fw && ty < fh) rects.push({ x: tx, y: ty, w: Math.min(32, fw - tx), h: Math.min(32, fh - ty) });
       for (let j = 0; j < 32; j++) {
         const y = ty + j;
         if (y >= resX * 0 + fh) break;             // за нижним краем
@@ -520,6 +665,7 @@ export class IvtpClient {
         }
       }
     }
+    return rects;
   }
 
   _blit(f, pixels) {
@@ -661,6 +807,7 @@ export class IvtpClient {
   }
   close() {
     this._closed = true;
+    if (this._kaTimer) { clearInterval(this._kaTimer); this._kaTimer = null; }
     try { this.sock?.write(ivtpHdr(IVTP.STOP_IMMEDIATE, 0)); } catch {}
     try { this.sock?.destroy(); } catch {}
     this.events.onExit?.();

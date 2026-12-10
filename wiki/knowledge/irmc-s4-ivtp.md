@@ -1,7 +1,7 @@
 # iRMC S4: веб-вход и KVM-консоль (IVTP/AMI)
 
 S4 = Fujitsu-обвязка над AMI-стеком. Всё проверено на живом
-dgk51srv042 (iRMC S4, Fw 7.69F).
+S4-TEST (iRMC S4, Fw 7.69F).
 
 ## Веб-вход (discover.js)
 
@@ -117,6 +117,117 @@ VESA16FrameHndlr.get_set_byte) — не реализовано, на 042 не в
   ='ivtp'`; fb()/key/mouseMove/buttonState разветвлены по engine.
 - vnc.js (RFB → noVNC) — общий, без изменений.
 
+## HTML5-вьюер (fw 8.05F): IVTP поверх WebSocket :9666
+
+Проверено на живом **S4-A / S4-B** (iRMC S4, **Fw 8.05F**,
+RX300 S8, креды `admin`/`<пароль — test-accounts.md>`). На 8.05F ссылка `avr.jnlp`
+исчезла — AVR заменён Java-free вьюером «PILOT 3 KVM» (`/kvm/index.html`).
+Тот же IVTP, но транспорт — WebSocket на TCP **9666** (не CONNECT-туннель).
+
+**Детект HTML5-ветки** (`s4Session`, discover.js): после s4Login на
+`/systeminfo?...&sid=` нет `avr.jnlp`, но есть ссылка `kvm/index.html?...&sid=`
+→ уходим на WS, а не ошибка «avr.jnlp не найден».
+
+**Авторизация (KVM_TOKEN).** WS-handshake **анонимный** (ни sid, ни cookie в
+URL/заголовках не нужны — порт 9666 пускает). Секрет — `KVM_TOKEN` внутри
+IVTP-пакета. Добывается так: `GET /kvm_session_token?sid=<sid>` → HTML, JSON
+внутри `<div id="contentArea">`: `{"KVM_TOKEN":"<16симв>","RECONNECT":1,
+"CLIENT_IP":"<ip который видит BMC>"}`. **Токен привязан к IP пира** — HTTP-
+запрос токена и WS-соединение должны идти с одного хоста (в проде — оба с
+206r). `uname`/`mac` в вьюере захардкожены (`Megatrends.com/administrator`,
+`AA-FF-77-DD-99-66`) — BMC их не проверяет, секрет только токен.
+
+**WS:** `new WebSocket(ws_proto+ip+":9666/", ["binary","base64"])`,
+`binaryType="arraybuffer"` (ws_proto = wss:// если страница https, иначе ws://).
+BMC выбирает субпротокол `binary`. Источник: `/kvm/libs/p3/videosocket.js`.
+
+**Рукопожатие (порядок критичен):**
+1. WS открыт → клиент **ничего не шлёт**.
+2. ← `[0x17 CONNECTION_ALLOWED]` (size 0) — BMC первым.
+3. → если `RECONNECT=1`: `[0x00]` (size 0) — заявка зарезервированной сессии.
+   **Без него BMC валидирует канал, но не привязывает видео — кадров нет.**
+4. → `[0x15 GET_WEB_TOKEN]` hdr(21, **0x23=35**) + web_cookie (FTS-путь: пусто
+   → 35 нулей). Размер жёстко 35.
+5. → `[0x12 VALIDATE_VIDEO_SESSION]` hdr(18,373) + 373б: `\x00` + KVM_TOKEN
+   CString→129 + CLIENT_IP CString→65 + uname CString→129 + mac CString→49.
+   (Раскладка тела = Java-путь, только значения из токена.)
+6. ← `[0x13 VALIDATED_VIDEO_SESSION]` → старт keepalive `[0x39]` каждые 3с.
+7. ← `[0x14 KBD_LED_RECVD]` → клиент отвечает **`[0x06 RESUME]`** — после этого
+   BMC начинает слать видео `[0x19]`. **Без RESUME кадров нет** (в Java-пути
+   RESUME не нужен — там [51]/[34]/[40]/[11]).
+
+**Кадрирование видео в WS-режиме ОТЛИЧАЕТСЯ от Java.** BMC **НЕ** выставляет
+бит `0x8000` на последнем фрагменте — сборка по размеру (как в videosocket.js):
+первый пакет кадра = `fragNum(2)+SOCFrameHdr(34)+часть пикселей`, следующие =
+`fragNum(2)+пиксели`; кадр готов, когда сумма пикселей == `SOCFrameHdr.frameSize`.
+(Java-модель по `fragNum&0x8000` здесь зависает → width=0.) Реализовано в
+`_onFragmentWs` (ветка `if (this._ws)`), Java-ветка не тронута.
+
+**Реализация** (`console-ivtp.js`): транспорт — тонкий shim `this.sock =
+{write→ws.send(binary/base64 по выбранному субпротоколу), destroy→ws.close}`,
+поэтому весь протокол (парсер, кодеки, HID) переиспользуется без изменений.
+`start()` ветвится по `cfg.transport==='ws'`; Java-путь байт-в-байт прежний
+(весь новый код под `if (this._ws)`). `s4Html5Session` (discover.js) возвращает
+`{transport:'ws', wsPort:9666, wsSecure, kvmToken, clientIp, reconnect, s4Sid}`.
+`manifest.js`: `supported += {8.05F, experimental}`, `access.kvmWs`, quirks.
+
+**Проверено (прод 206r, /api/connect 593):** `state:live`, `vesa:1024x768@32`,
+`/api/snapshot` → PNG 3.2 КБ; RFB-ввод «root»+Enter → экран изменился
+(+3 fb-update, checksum изменился) — **клавиатура доходит**.
+
+**Кворки 8.05F:** HTTPS на 443 может не отвечать → держать карточку на
+80/HTTP; `ipmitool mc info` врёт «1.00» (реальная fw в `web.title`); SCCI
+`ConfigSpace OE=1633` (переключатель Java/HTML5) на этих BMC **нет** (SET →
+Error 31) — «заставить отдать JNLP» нельзя; веб-вход 593 **нестабильный**
+(иногда таймаут/пустая страница → s4Login null → reconnect).
+
+**Виртуальный носитель на 8.05F (РЕАЛИЗОВАНО и проверено живьём 2026-12-10, 593):**
+
+- **Транспорт медиа в HTML5-вьювере — ОТДЕЛЬНЫЙ WebSocket `ws://<bmc>:9999/`**
+  (субпротоколы `["binary","base64"]`, handshake не нужен — сразу auth-кадр).
+  Порты на 593: 9666=видео, 9667=закрыт (дефолт MediaSocket в JS),
+  **9999=медиа** — порт задаёт `media/script.js` (`var port = 9999`).
+- **Расшифровка F1 status (из `/kvm/media/cdrom.js` на BMC):**
+  `1=CONNECTION_ACCEPTED, 3=CONNECTION_LOGIN_FAILED, 5=CONNECTION_PERM_DENIED,
+  8=CONNECTION_MAX_USER`. Статус **6 нигде не определён и есть ОТКАЗ** (BMC
+  закрывает WS close 1006). («другой хост» при status 3 — ложная трактовка
+  старой `s4cmdir.js`: Java-вьювер для !=1 печатал m_otherIP.)
+- **Корень статуса 6 (найден побайтным дампом кадров через ретранслятор на
+  plaintext-стороне туннеля):** BMC медиа принимает только **БИНАРНЫЕ
+  WS-фреймы (op=0x2) с сырыми IUSB-байтами**. Base64-TEXT фрейм (op=0x1,
+  260 б) с идентичным содержимым → `F1 status=6` + close. Заблуждение
+  «браузер всегда шлёт base64» возникло из-за чтения `media-socket.js` без
+  учёта субпротокола: при negotiated `binary` браузер шлёт/ждёт бинарь.
+  Отличия исключены экспериментами: токен (свежий/переиспользованный), IP
+  пира, байты auth-кадра, WS-заголовки браузера, HTTP-контекст страницы,
+  наличие видео-сессии (медиа работает и с заблокированным видео).
+- **Ответы SCSI обязаны ЭХОДАТЬ весь запрос** (CDImage.executeSCSICmd,
+  `m_cdimage.js`): response = полная копия request-кадра (61 б, SCSI-слой с
+  opcode/LBA сохраняется), затем direction`[19]=0x80`, status`@53..56`,
+  resultLen`@57` (**uint8** для TUR/CAPACITY/TOC, **uint32** для READ),
+  данные`@61`, длина = 61+dataLen, header.dataPacketLen = len−32, чекаст
+  по кадру. Копия только 32-б заголовка → BMC не узнаёт ответ и вечно
+  реопрашивает TUR.
+- **Auth-кадр** (cdrom.js `authenticate`): 193 б = IUSBHeader(32, dataLen=161)
+  + opcode `0xF2`@41 + флаг`@62`=0 + KVM_TOKEN CString`@63`; Instance@23 =
+  CDDeviceNo. **Чекаст ДВУХПРОХОДНЫЙ**: 1) header.write(dataLen=192) →
+  c1=−(сумма); 2) после правок header.write(dataLen=161) пишет c1 в `[11]`
+  и пересчитывает c2=−(сумма, включая c1). Однопроходный → status 6.
+- **Токен:** браузер переиспользует один `window.KVM_TOKEN` для видео+медиа
+  — переиспользование ВАЛИДНО (проверено: браузер с мастер-видео 0x13 +
+  медиа тем же токеном → F1=1). Медиа НЕ зависит от состояния видео-сессии.
+  Прод (`index.js` /api/cd/mount) берёт токен живой KVM-сессии (новый GET
+  /kvm_session_token перевыпускает токен и выбивает видео).
+- **Один слот медиа-перенаправления на BMC** (как KVM): конкурирующий
+  клиент (прод-InfraControl) даёт отказы и грязные опыты; BMC освобождает
+  слоты с лагом ~2–4 мин после закрытия WS.
+- TOC (0x43) опрашивается BMC многократно (~14 запросов) — норма, не баг.
+- **Проверено (2026-12-10, прод-путь с 206r):** `F1=1`, полный SCSI
+  (TUR→READ CAPACITY 0x25→TOC 0x43→READ(10) 0x28), **57 КБ ISO реально
+  отдано BMC** по READ(10). Не верифицировано глазами: `/dev/sr*` на ОС 593
+  (нет кредов Proxmox; BMC читает блоки только по запросу хостовой ОС —
+  READ(10) косвенно подтверждает чтение).
+
 ## Ограничения / TODO
 
 - QLZW-кадры (comp 4/7) не декодируются (на 042 не встречались).
@@ -124,10 +235,14 @@ VESA16FrameHndlr.get_set_byte) — не реализовано, на 042 не в
   поток — пиксельные кадры. Если встретится текст-only BMC — добавить
   рендер как в irmc-decode.js (isText).
 - Виртуальные носители S4: SCCI/Redfish VirtualMedia (NFS/CIFS, без
-  клиента) — см. raw/InfraControl_iRMC_S4_JViewer_Research.md §7;
-  отдельная задача (ROADMAP).
-- HTML5-вьюер (Java-free) на S4 — только с прошивки 8.05F; у 042
-  7.69F. SCCI OE=1633 переключает Java/HTML5.
+  клиента) — см. raw/InfraControl_iRMC_S4_JViewer_Research.md §7.
+  Для 8.05F (HTML5) путь — **WS :9999, реализован** (`s4cmdir.js`,
+  transport:'ws'; раздел выше). Java-путь CDMEDIA на 8.05F не работает
+  (auth status 3) — на 8.05F только WS. Не хватает финальной приёмки
+  `/dev/sr*` на ОС 593 (нет кредов).
+- HTML5-вьюер (Java-free) на S4 — с прошивки 8.05F; **реализован** (WS :9666,
+  см. раздел выше). SCCI OE=1633 переключает Java/HTML5, но на RX300 S8 8.05F
+  его нет (Error 31) — там HTML5 единственный путь.
 - KVM/VirtualMedia — лицензия iRMC Advanced Pack (bits: 1=KVM,
   2=media, 3=eLCM); пустые AllowableValues у Redfish VirtualMedia =
   нет лицензии.

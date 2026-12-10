@@ -42,7 +42,9 @@ LLM Wiki проекта iRMC Viewer (этап 1). Страницы в `wiki/`, �
   скачать JAR-вьювер с BMC (S2/S4 примеры), декомпиляция, что искать.
 - [knowledge/irmc-s4-ivtp.md](knowledge/irmc-s4-ivtp.md) — iRMC S4:
   веб-вход (Digest за формой, sid), KVM-консоль IVTP/AMI (CONNECT-
-  туннель 443, kvmtoken, кадры RLE, HID-ввод), интеграция, грабли.
+  туннель 443, kvmtoken, кадры RLE, HID-ввод), HTML5-вьюер 8.05F
+  (WebSocket :9666, KVM_TOKEN), виртуальный CD поверх WS :9999 (реализован:
+  бинарные фреймы, эхо-ответы SCSI), интеграция, грабли.
 - [knowledge/platform-module-manifesto.md](knowledge/platform-module-manifesto.md) —
   манифест модульной архитектуры: как добавить платформу одной папкой
   (`server/platforms/<id>/`), контракты ядра, канон пикселей, границы
@@ -59,9 +61,13 @@ LLM Wiki проекта iRMC Viewer (этап 1). Страницы в `wiki/`, �
   опрос по Redfish (`server/redfish.js`), когда RMCP+ выключен (живой baspx03);
   capability-driven фолбэк в `pollSensors`, квёрки iLO 4 fw 2.80.
 - [knowledge/ibm-imm.md](knowledge/ibm-imm.md) — IBM System x IMM/IMM2
-  (10.67.17.17): веб HTTPS/Dojo-IMM, IPMI 2.0/fw 8.41, консоль — IBM Custom
+  (BMC-IMM): веб HTTPS/Dojo-IMM, IPMI 2.0/fw 8.41, консоль — IBM Custom
   Avocent KVM (JNLP `viewer(…).jnlp`, порт 3900, JAR avctIBMViewer), план
   KVM-моста; модуль `platforms/ibm-imm/` (probe-only).
+- [knowledge/ibm-imm-kvm.md](knowledge/ibm-imm-kvm.md) — IBM IMM KVM: разбор
+  Avocent-вьювера (`raw/avctIBMViewer__V030321.jar`): ProtocolAPCP, TLS:3900,
+  AVSP-сессия, кодеки DVC7/DVC15/DVC23, HID/`MOUSE_POSITION`; план моста
+  (видео+клавиатура+мышь) для `platforms/ibm-imm/`.
 - [knowledge/backlog.md](knowledge/backlog.md) — отложенные задачи
   (ретенция данных к «Параметрам сервера», растворение bmc-registry и пр.).
 - [knowledge/server-deploy.md](knowledge/server-deploy.md) — ⚙ служебная

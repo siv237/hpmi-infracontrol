@@ -26,7 +26,8 @@ export default {
   login,
 
   // Консоль IVTP (видео+HID). Приводим события движка к канону ядра:
-  // onStatus('live'), onFrame(fb, rects). IVTP-кадр всегда полный экран.
+  // onStatus('live'), onFrame(fb, rects). PIII-кадры несут список тайлов —
+  // движок отдаёт их как dirty-прямоугольники; null = полный кадр.
   createConsole(sessionCfg, events, sdk) {
     return new IvtpClient({ ...sessionCfg }, {
       onStatus: (s) => {
@@ -36,19 +37,24 @@ export default {
       },
       onError: (e) => events.onError?.(e),
       onExit: () => events.onExit?.(),
-      onFrame: (fb) => {
+      onFrame: (fb, rects) => {
         if (fb.width > 0 && fb.height > 0) {
-          events.onFrame?.(fb, [{ x: 0, y: 0, w: fb.width, h: fb.height }]);
+          events.onFrame?.(fb, rects === undefined ? null : rects);
         }
       },
     });
   },
 
-  // Виртуальный носитель S4: HTTP-Connect CDMEDIA + IUSB-SCSI.
+  // Виртуальный носитель S4: HTTP-Connect CDMEDIA + IUSB-SCSI (Java-путь)
+  // либо WebSocket :9999 (HTML5, fw 8.05F — transport:'ws').
   createMedia(sessionCfg, { isoPath }, sdk) {
     return new S4Cmdir({
       host: sessionCfg.host, username: sessionCfg.username,
-      kvmtoken: sessionCfg.kvmtoken || '', webcookie: sessionCfg.webcookie || '',
+      transport: sessionCfg.transport || null,
+      wsSecure: !!sessionCfg.wsSecure,
+      mediaPort: sessionCfg.mediaPort || 9999,
+      kvmtoken: sessionCfg.kvmToken || sessionCfg.kvmtoken || '',
+      webcookie: sessionCfg.webcookie || '',
       kvmPort: sessionCfg.kvmPort || 80, kvmSecure: !!sessionCfg.kvmSecure,
       webSecurePort: sessionCfg.webSecurePort || 443,
       isoPath, cdnum: 0,

@@ -179,6 +179,7 @@ export function attachVnc(ws, sess) {
       parts.push(rh, conv);
     }
     const composed = Buffer.concat(parts);
+    if (process.env.IRMC_DEBUG === '1') console.log(`[vnc] update rects=${rs.length} ${w}x${h} bytes=${composed.length} full=${!rects || !rects.length}`);
     write(composed);
   }
 
@@ -291,6 +292,7 @@ export function attachVnc(ws, sess) {
     const down = p[1] !== 0;
     const keysym = p.readUInt32BE(4);
     const hid = KEYSYM_TO_HID[keysym];
+    if (process.env.IRMC_DEBUG === '1') console.log(`[vnc] key keysym=0x${keysym.toString(16)} down=${down} hid=${hid === undefined ? 'NONE' : hid}`);
     if (hid) sess && sess.key && sess.key(hid, down);
   }
   // Legacy parity (MouseAbsoluteDelegate): MouseMove(181) on every movement,

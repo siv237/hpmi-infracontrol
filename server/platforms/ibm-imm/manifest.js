@@ -3,7 +3,8 @@
 // Консоль — IBM Custom Avocent KVM (не VNC, не Mahogany): JNLP
 // viewer(<host>@443@…@jnlp@<user>@…).jnlp, приложение
 // com.avocent.ibmc.kvm.Main, KVM-порт 3900 (kmport/vport). Токен сессии —
-// hex в аргументе user (=…). Мост консоли пока НЕ реализован (probe-only).
+// hex в аргументе user (=…). Мост консоли реализован: видео DVC15 (класс `d`)
+// и HID (клавиатура 512 / мышь 513) — см. console-apcp.js.
 export default {
   id: 'ibm-imm',
   title: 'IBM System x Integrated Management Module (IMM/IMM2)',
@@ -26,8 +27,8 @@ export default {
     login: 'form (IMM web) -> JNLP viewer(...).jnlp',
   },
   capabilities: {
-    kvm: false,          // Avocent IBM Custom (порт 3900) ещё не разобран — мост в планах
-    virtualMedia: [],    // в JNLP vm=1 (виртуальный носитель есть), мост не реализован
+    kvm: true,           // Avocent ProtocolAPCP (порт 3900): видео DVC15 + HID (проверено вживую)
+    virtualMedia: [],    // в JNLP vm=1, но мост носителя не реализован
     // Наблюдения живого BMC (fw 8.41): SEL — 35 событий; SDR-сенсоры (темп./кулеры)
     // не отдались (temps=0/fans=0), power по chassis — null. FRU — baseboard.
     ipmi: { sensors: false, sel: true, chassis: false, fru: 'basic', lanPrint: true },

@@ -6,7 +6,7 @@ from scapy.all import rdpcap, TCP, IP
 
 MAGIC = b'\x00\x80\xb5\x09\x00\x10\x00\x00'
 LEAD  = b'\x00\x00\x00\x00\x00\x00'
-BMC='10.67.17.101'
+BMC='BMC-S2'
 
 def split_frames(stream):
     """делит поток на кадры по магии; возвращает список (start, end, bytes)."""
