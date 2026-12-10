@@ -14,6 +14,10 @@
 .dotstat.on .d{background:var(--green-dot)}
 .kvm-screen{position:relative;background:#0a0c10;height:360px;display:flex;align-items:center;justify-content:center;overflow:hidden}
 .kvm-screen iframe.novifr{width:100%;height:100%;border:0;display:none;position:absolute;inset:0}
+/* Постоянный дом noVNC-iframe: накладывается поверх активной площадки
+   (перенос iframe по DOM перезагружал его — реконнект на смене вкладки) */
+#novncHost{position:fixed;display:none;background:#0a0c10;z-index:30;overflow:hidden}
+#novncHost iframe.novifr{width:100%;height:100%;border:0;position:absolute;inset:0}
 .kvm-screen.connected iframe.novifr{display:block}
 .kvm-screen #cv{position:absolute;inset:0;width:100%;height:100%;display:none;image-rendering:pixelated}
 .kvm-screen.connected #cv{display:none}

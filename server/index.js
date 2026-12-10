@@ -1295,6 +1295,11 @@ function waitLive(sess, ms) {
 // noVNC requires the 'binary' subprotocol to allow Security None.
 const wss = new WebSocketServer({
   noServer: true,
+  // Сжатие WS-фреймов (permessage-deflate): RFB-idёт raw-пикселями, кадр
+  // 1024x768 = 3 МБ; по VPN это десятки секунд. Дефлейт сжимает экран
+  // текста в ~50-200 КБ. Браузер согласует автоматически. Порог 1КБ —
+  // мелочь (кейсты) не жмём, бережём CPU.
+  perMessageDeflate: { threshold: 1024 },
   handleProtocols: (set) => (set && set.has('binary') ? 'binary' : (set && set.size ? [...set][0] : undefined)),
 });
 server.on('upgrade', (req, socket, head) => {

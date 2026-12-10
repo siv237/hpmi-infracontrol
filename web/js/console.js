@@ -2,6 +2,9 @@
 //  КОНСОЛИ — по одной на сервер. Подключения живут фоном (по одному
 //  noVNC-iframe на сервер), отключение — только вручную. При выборе
 //  сервера показывается его консоль или заглушка «не подключено».
+//  iframe живут ПОСТОЯННО в #novncHost: перенос iframe в другое место DOM
+//  перезагружает его (noVNC переподключался на каждой смене вкладки).
+//  Хост накладывается поверх активной площадки fixed-позиционированием.
 // ============================================================
 let _snapTimer=null;
 let consoles={};   // serverId -> { token, iframe, connected }
@@ -12,22 +15,45 @@ function conOf(id){ if(!consoles[id])consoles[id]={token:null,iframe:null,connec
 function curCon(){ return sel?conOf(sel):null; }
 function curToken(){ const c=curCon(); return (c&&c.connected)?c.token:null; }
 
+function novncHost(){
+  let h=$('novncHost');
+  if(!h){
+    h=document.createElement('div'); h.id='novncHost';
+    document.body.appendChild(h);
+    addEventListener('resize',positionHost);
+    addEventListener('scroll',positionHost,true);
+  }
+  return h;
+}
+function positionHost(){
+  const h=$('novncHost'); if(!h||h.style.display==='none')return;
+  if(document.fullscreenElement===h)return; // в фуллскрине хост сам себе контейнер
+  const dst=h._dst; if(!dst||!dst.isConnected){ h.style.display='none'; return; }
+  if(!dst.getClientRects().length){ h.style.display='none'; return; } // площадка скрыта
+  const r=dst.getBoundingClientRect();
+  h.style.left=r.left+'px'; h.style.top=r.top+'px';
+  h.style.width=r.width+'px'; h.style.height=r.height+'px';
+}
+
 // показать консоль выбранного сервера (или заглушку, если не подключена)
 function showConsole(){
   const dst=(tab==='console')? $('cvwrap2') : $('cvwrap');
   if(!dst)return;
   const con=curCon();
   const active=!!(con&&con.connected&&con.iframe);
-  // спрятать все чужие iframes
-  for(const id in consoles){ const f=consoles[id].iframe; if(f&&f!==con.iframe)f.style.display='none'; }
+  const host=novncHost();
+  // показать только iframe выбранного сервера, остальных спрятать
+  for(const id in consoles){ const f=consoles[id].iframe; if(f) f.style.display=(f===con.iframe)?'block':'none'; }
   if(active){
-    const f=con.iframe;
-    // перенос в другую площадку перезагружает iframe — noVNC сам переподключится
-    if(f.parentElement!==dst) dst.appendChild(f);
+    if(con.iframe.parentElement!==host) host.appendChild(con.iframe); // только при первом создании
     if($('cv').parentElement!==dst) dst.appendChild($('cv'));
-    f.style.display='block';
+    host._dst=dst;
+    const visible=dst.getClientRects().length>0;
+    host.style.display=visible?'block':'none';
+    positionHost();
     dst.classList.add('connected');
   } else {
+    host.style.display='none';
     dst.classList.remove('connected');
   }
   $('kvmStat').classList.toggle('on',active);
@@ -80,8 +106,7 @@ async function connectConsole(id,attempt){
   f.allow='autoplay; clipboard-write; fullscreen';
   f.title='noVNC · '+(s?(s.name||s.host):id);
   f.style.display='none';
-  const dst=(tab==='console')? $('cvwrap2') : $('cvwrap');
-  dst.appendChild(f);
+  novncHost().appendChild(f); // постоянный дом iframe — без переносов и перезагрузок
   f.src=u;
   con.iframe=f;
   showConsole();
@@ -130,7 +155,8 @@ document.querySelectorAll('.kvm-tool .kbtn[data-k]').forEach(b=>{
 });
 $('disconnBtn').onclick=()=>{ const c=curCon(); if(c&&c.connected) disconnectConsole(sel); else if(sel) connectConsole(sel,0); };
 $('fsBtn').onclick=()=>{
-  const el=(tab==='console')?$('cvwrap2'):$('cvwrap');
+  const c=curCon();
+  const el=(c&&c.connected&&c.iframe)?$('novncHost'):((tab==='console')?$('cvwrap2'):$('cvwrap'));
   try{ if(document.fullscreenElement)document.exitFullscreen(); else el.requestFullscreen(); }
   catch{ snack('Полный экран недоступен'); }
 };

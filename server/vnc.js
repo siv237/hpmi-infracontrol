@@ -56,7 +56,7 @@ export function attachVnc(ws, sess) {
   // Update scheduling: iRMC frames are pushed; coalesce to at most one wire
   // update per tick and never queue unbounded (backpressure), otherwise the
   // browser renders minutes-old frames and input appears to lag by tens of s.
-  let pendingRects = null;   // null = nothing pending; [] merges to full screen
+  let pendingRects = null;   // накопленные прямоугольники; null = помечен полный кадр
   let pendingFull = false;
   let flushTimer = null;
   let flushing = false;
@@ -66,10 +66,17 @@ export function attachVnc(ws, sess) {
   // FramebufferSize last told to noVNC; a change -> emit DesktopSize + full.
   let sentW = 0, sentH = 0;
 
+  // Контракт движков: rects === null = «полный кадр» (IVTP, переполнение
+  // bbox у IBM), [] = изменений нет. Раньше null терялся (становился []) и
+  // IVTP-кадры вообще не уходили в браузер — экран обновлялся только
+  // 10-секундным keyframe, ввод «долетал» за секунды.
   const frameCb = (fb, rects) => {
     if (phase !== 'ready') return;
-    if (pendingRects === null) pendingRects = [];
-    if (rects && rects.length) pendingRects.push(...rects);
+    if (rects === null) pendingFull = true;
+    else {
+      if (pendingRects === null) pendingRects = [];
+      if (rects.length) pendingRects.push(...rects);
+    }
     scheduleFlush();
   };
 
