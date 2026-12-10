@@ -378,20 +378,20 @@ CAPACITY) → 51(READ DISC INF)×2 → 52(READ TRACK)×2 → 43 02 aa → 03(REQ
 ## S4 (AMI/SOC) — другой механизм, НЕ Avocent-URS
 
 **ВАЖНО (11.09): всё выше про M2/URS/LIBM2 относится ТОЛЬКО к S2 (Avocent/
-Mahogany).** iRMC S4 (042, Fw~7.69F, архитектура AMI) хранение ISO делает
+Mahogany).** iRMC S4 (S4-TEST, Fw~7.69F, архитектура AMI) хранение ISO делает
 СОВЕРШЕННО иначе — и наш движок `server/m2.js` для него БЕСПОЛЕЗЕН.
 
-### Подтверждение несовместимости (живой тест на 042 vs S2 BMC-S2)
-| Проверка | S2 | S4 (042) |
+### Подтверждение несовместимости (живой тест на S4-TEST vs S2 BMC-S2)
+| Проверка | S2 | S4 (S4-TEST) |
 |---|---|---|
 | URS-signature `d2 02 00 01 00 01 cd 37` (raw TCP :80) | `Fujitsu \n` | **таймаут** |
 | `m2.share()` | `code:0` + 1.08 МБ прочитано | «тишина»: `code:null`, bytes застыл на 10588, bps=0 |
 | storage-порты 5900/5901/5120/5121 | есть | **нет** (только 80/443/623/22) |
 | Redfish `/redfish/v1` (443 и 80) | — | не отдаёт (445/000) |
 
-Винконсоль 042: CD/ROM не появился (владелец смотрит снимок; только C: и D:).
+Винконсоль S4-TEST: CD/ROM не появился (владелец смотрит снимок; только C: и D:).
 
-### S4-jnlp отдаёт для VirtualMedia (из avr.jnlp 042)
+### S4-jnlp отдаёт для VirtualMedia (из avr.jnlp S4-TEST)
 ```
 vmsecure=0, cdstate=1, cdnum=2, fdstate=1, hdstate=1, hdnum=1,
 kvmport=80, websecureport=443, singleportenabled=1, kvmtoken, webcookie
@@ -412,7 +412,7 @@ JVIEWER CDMEDIA cookie <webcookie>\r\n\r\n
 
 ### Авторизация сессии — `SendAuth_SessionToken` (CDROMRedir::startRedirection)
 Сразу после connect шлётся IUSB-пакет: `IUSBHeader(n)` где
-- `n=128` (sessionTokenType==0 — дефолт S4 042) → limit 160
+- `n=128` (sessionTokenType==0 — дефолт S4 S4-TEST) → limit 160
 - `n=240` (sessionTokenType==1) → limit 272
 ```
 IUSBHeader.write(): сперва header (см. ниже), затем:
@@ -423,7 +423,7 @@ IUSBHeader.write(): сперва header (см. ниже), затем:
 ```
 Токен передаётся в `StartCDROMRedir(...string3...)` — это **отдельный
 сессионный токен** (не webcookie; на S4 = kvmtoken/webcookie из jnlp,
-`getSessionTokenType()` отличает). Точная связка на 042 не добита.
+`getSessionTokenType()` отличает). Точная связка на S4-TEST не добита.
 
 ### Заголовок пакета `IUSBHeader` (8+24 = 32 байта)
 ```
@@ -514,12 +514,12 @@ commandPkt: opCode(1) lun(1) lba(4) [+ Cmd10: reserved6(1) length(2) reserved9(9
   расхождения декомпиляции и реального потока (как было в S2 с magic 00 80/00 90).
 - Связка `sessionToken` <-> `webcookie`/`kvmtoken` и значение `getSessionTokenType()`
   на конкретном iRMC.
-- План: захват реального CDMEDIA-потока от оригинального JViewer-SOC_S4 к 042
+- План: захват реального CDMEDIA-потока от оригинального JViewer-SOC_S4 к S4-TEST
   (LD_PRELOAD/tcpdump, как в S2), сверить байты, затем писать `server/s4cmdir.js`
   (Node-реализация HTTP-Connect CDMEDIA + IUSB-SCSI-респондер).
 
-### ✅ РАБОТАЕТ: S4 CDMEDIA реализован и подтверждён (11.09, 042)
-`server/s4cmdir.js` (класс S4Cmdir) — реализован и проверен на живом 042:
+### ✅ РАБОТАЕТ: S4 CDMEDIA реализован и подтверждён (11.09, S4-TEST)
+`server/s4cmdir.js` (класс S4Cmdir) — реализован и проверен на живом S4-TEST:
 CD-ROM появился в винконсоли (владелец подтвердил). Обмен:
 TUR(0)/READ CAPACITY(0x25=37)/READ(10)(0x28=40), nBytes растёт (N×2048).
 

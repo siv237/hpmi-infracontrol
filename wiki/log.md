@@ -405,7 +405,7 @@ server/vnc.js: 179 шлётся только при смене состояни�
 Доведение web/ до макета InfraControl + «нормальная логика»:
 - Дерево серверов: корень организации (имя корня — локальная настройка,
   в git не публикуем) → филиалы по первым двум октетам IPv4
-  («Филиал 10.67», обезличенные имена, реальные данные; не-IP хосты —
+  («Филиал N», обезличенные имена, реальные данные; не-IP хосты —
   «Филиал прочие»). Сворачивание узлов с запоминанием (localStorage).
 - Сайдбар: рабочее «Свернуть меню» (64px, иконки, бейджи поверх), состояние
   сохраняется.
@@ -908,7 +908,7 @@ better-sqlite3), systemd через ./start.sh, nginx TLS-прокси (само
   «JVIEWER <service> cookie <token>», внутри KVMClient IVTP).
 - Скачано в raw/ (по указанию владельца): JViewer_S4.jar (626К, 284
   класса), JViewer-SOC_S4.jar, JViewer-AVIStream_S4.jar,
-  avr_s4.jnlp.sample — с живого 042 через /Java/release/. Декомпи-
+  avr_s4.jnlp.sample — с живого S4-TEST через /Java/release/. Декомпи-
   лировано CFR -> /tmp/kilo/s4all (вне репо).
 - Методика скачивания JAR с любых BMC (шаги, что искать в декомпиле,
   примеры S2/S4) — новая wiki/knowledge/bmc-jar-download.md.
@@ -930,7 +930,7 @@ better-sqlite3), systemd через ./start.sh, nginx TLS-прокси (само
 - Интеграция: startSession S4-ветка (cfg.s4Sid от getSession), sess.
   engine='ivtp', fb()/key/mouseMove/buttonState разветвлены, ivtp key/
   mouse через HID-сборщик. vnc.js (RFB мост, noVNC) — без изменений.
-- Проверено E2E на живом 042: /api/connect {live 1024x768} -> WS RFB
+- Проверено E2E на живом S4-TEST: /api/connect {live 1024x768} -> WS RFB
   ServerInit 1024x768 -> кадры идут (видео 25fps, скриншот-проба с
   текстовой консолью). ГРАБЛИ: одна KVM-сессия на BMC — конкурирующее
   подключение (в т.ч. моё тестовое) вытесняет прежнее ([ivtp] exit ->
@@ -940,7 +940,7 @@ better-sqlite3), systemd через ./start.sh, nginx TLS-прокси (само
 - raw/InfraControl_iRMC_S4_JViewer_Research.md (интернет-агент):
   подтверждён наш реверс (одноразовые токены JNLP, single-port,
   Advanced Pack лицензия обязательна для KVM); HTML5-вьюер только с
-  прошивки 8.05F (у 042 7.69F — Java-путь единственный); SCCI/Redfish
+  прошивки 8.05F (у S4-TEST 7.69F — Java-путь единственный); SCCI/Redfish
   VirtualMedia (NFS/CIFS) — готовый путь для будущей вкладки ISO;
   SCCI ConfigSpace OE=1633 (Java/HTML5 режим AVR). Синтез —
   wiki/knowledge/irmc-s4-ivtp.md.
@@ -998,7 +998,7 @@ IRMC_DEBUG=1 (start.sh -d). Автоскриншотов в сервере не�
 - полный стек (node server/index.js → /api/connect → WS /vnc → RFB):
   KeyEvent + PointerEvent проходят, сервер отдаёт FBUpdate.
 Мышь: пакеты BMC принимает (в графическом режиме движение генерирует
-кадры). На текстовой консоли курсора нет — это норма: BMC у 042 НЕ
+кадры). На текстовой консоли курсора нет — это норма: BMC у S4-TEST НЕ
 шлёт позицию аппаратного курсора ([4098] pos статичен, [4099] нет) —
 курсор рисует клиент локально (как JViewer в OTHER_MOUSE_MODE).
 Добавлен рендер аппаратного курсора [4098]/[4099] в console-ivtp.js
@@ -1029,21 +1029,21 @@ redShift/greenShift/blueShift клиента и его endianness (big/little),
 24bpp — отдельно. ДОБАВЛЕН DEBUG-лог [vnc] clientFmt (IRMC_DEBUG=1)
 для будущей диагностики пиксельных форматов. Подтверждено владельцем.
 
-## [2026-09-11] invest | ISO не монтируется на S4 (042) — движок не тот
-Симптом: в винконсоли 042 CD/ROM не появляется (владелец смотрит).
-Проверки на живой 042 (admin/<пароль — test-accounts.md>):
-- m2.share (Avocent-URS, из S2-jar) на 042:80 -> ok:true «тишина»,
+## [2026-09-11] invest | ISO не монтируется на S4 (S4-TEST) — движок не тот
+Симптом: в винконсоли S4-TEST CD/ROM не появляется (владелец смотрит).
+Проверки на живой S4-TEST (admin/<пароль — test-accounts.md>):
+- m2.share (Avocent-URS, из S2-jar) на S4-TEST:80 -> ok:true «тишина»,
   сокет живёт, но bytes застыл на 10588, bps=0 — реальное чтение ISO
   (pread) НЕ начинается. Контроль S2 BMC-S2: share->code:0 и
   +1.08 МБ — работает.
 - URS-signature d2 02 00 01 00 01 cd 37 голым TCP: S2 отвечает
-  «Fujitsu \n», 042 -> TIMEАУТ (вообще не отвечает).
-- Порты 042: только 80/443/623/22. НЕТ 5900/5901/5120/5121.
+  «Fujitsu \n», S4-TEST -> TIMEАУТ (вообще не отвечает).
+- Порты S4-TEST: только 80/443/623/22. НЕТ 5900/5901/5120/5121.
 - Redfish (443 и 80) -> 445/000: S4 его не отдаёт.
-ВЫВОД: 042 (iRMC S4, AMI/SOC) НЕ поддерживает Avocent-URS-storage с
+ВЫВОД: S4-TEST (iRMC S4, AMI/SOC) НЕ поддерживает Avocent-URS-storage с
 S2-jar. Движок server/m2.js (LIBM2-64.SO = Avocent/Mahogany URS,
 ScsiIsoStorageTarget) для S4 бесполезен.
-РЕМЕХАНИЗМ S4 (декопиляция JViewer.jar с 042, com/ami/iusb/*):
+РЕМЕХАНИЗМ S4 (декопиляция JViewer.jar с S4-TEST, com/ami/iusb/*):
 - Редирект идёт по HTTP-Connect туннелю (singleportenabled=1), как KVM:
   CONNECT <host>:<websecureport> HTTP/1.1\n cookie <webcookie>\r\n\r\n
   затем «JVIEWER CDMEDIA cookie <webcookie>\r\n\r\n» -> HTTP/1.1 200 OK.
@@ -1064,11 +1064,11 @@ ScsiIsoStorageTarget) для S4 бесполезен.
 (HTTP-Connect + IUSB-SCSI), не трогая m2.js (он остаётся для S2). Под
 N-реализацию нужно: точный формат IUSB-SCSI (IUSBSCSI/IUSSHeader) и
 CDImage->SCSI-команды (READ(10) и т.п.), плюс различие token
-(webcookie vs sessionToken) на 042 (sessionTokenType).
+(webcookie vs sessionToken) на S4-TEST (sessionTokenType).
 
-## [2026-09-11] test | S4 CDMEDIA протокол ЗАРАБОТАЛ (живой 042)
+## [2026-09-11] test | S4 CDMEDIA протокол ЗАРАБОТАЛ (живой S4-TEST)
 Написан ОТДЕЛЬНЫЙ модуль server/s4cmdir.js (S4/AMI CMDir, НЕ m2/URS).
-Живой тест 042: сессия принята (F1 connectionStatus=1), пошёл SCSI-обмен —
+Живой тест S4-TEST: сессия принята (F1 connectionStatus=1), пошёл SCSI-обмен —
 TUR(0)/READ CAPACITY(0x25=37)/READ(10)(0x28=40), nBytes растёт (2048x сек.).
 Винконсоль: CD-ROM появился (владелец подтвердил: «2 CD + 1 removable» —
 это НОРМА: BMC объявляет cdnum=2, hdnum=1 из jnlp).
@@ -1178,9 +1178,9 @@ _template. index.md обновлён. Код ядра пока не тронут
 - discover.js: S4-вход выделен в экспорт s4Session (используют и ядро, и
   модуль — без дублирования).
 - S2 пока по старому пути ядра (следующий шаг — модуль mahogany-avr).
-Проверено: реестр находит ami-soc impl=yes; проба на 042 даёт matched
+Проверено: реестр находит ami-soc impl=yes; проба на S4-TEST даёт matched
 (Server: ...iRMC S4...); npm test 29 pass/1 skip; импорт сервера ок.
-Ждём проверки на живом 042 (консоль + ISO) и S2.
+Ждём проверки на живом S4-TEST (консоль + ISO) и S2.
 
 ## [2026-09-11] feat | вкладка «Шаблоны»: каталог модулей платформ
 В WEB-UI заполнена вкладка «Шаблоны» — видно, что предоставляет каждый шаблон
@@ -1216,16 +1216,16 @@ _template. index.md обновлён. Код ядра пока не тронут
   realMount по сохранённым записям (вместо m2.recover). /api/mounts/stats —
   метрики активного модуля (S4 stats / S2 m2).
 Проверено: реестр оба impl=yes (hasConsole/hasMedia true); пробы на живых
-S2(BMC-S2)→mahogany-avr, S4(042)→ami-soc; npm test 30 pass/1 skip;
+S2(BMC-S2)→mahogany-avr, S4(S4-TEST)→ami-soc; npm test 30 pass/1 skip;
 импорт сервера ок. Ждём проверки владельцем (S2 консоль+ISO, S4 не сломан).
 
 ## [2026-09-13] fix | HTTPS-BMC: пробы (permissive TLS) и S2 kvmssl-консоль
-1) «Не определён» во вкладке Шаблоны для BMC по HTTPS (10.112.17.16:443,
+1) «Не определён» во вкладке Шаблоны для BMC по HTTPS (BMC-тест:443,
    iRMC S2): пробы mahogany-avr/ami-soc делали https-запрос без «пермиссивных»
    TLS-опций (старый iRMC требует TLS1.0/1.1 + legacy-шифры) → рукопожатие
    падало. Фикс: обе пробы используют permissiveTlsOptions() из sdk/net.js.
-   Проверено: 10.112.17.16:443 → mahogany-avr.
-2) Консоль не цеплялась к BMC с HTTPS (10.112.17.16, запись secure=true):
+   Проверено: BMC-тест:443 → mahogany-avr.
+2) Консоль не цеплялась к BMC с HTTPS (BMC-тест, запись secure=true):
    avr.jnlp отдаёт -sessiontype=kvmssl, -VncPort=443. s2Session жёстко ставил
    secure:false (было «sessiontype=kvm -> plain») → IrmcClient шёл плейн TCP
    на TLS-порт 443 → поток рвался, кадров нет. Фикс: secure = sessiontype
@@ -1251,7 +1251,7 @@ IPMI Firmware/MAC/System IP/Asset Tag/Description).
   (ОС), `system_fw_version` (BIOS/системная прошивка), `mc guid` (System GUID).
 - ipmiInventory(): поля BIOS Version, UUID, System Name, OS; из chassis status —
   Power LED (Вкл/Выкл) и Error LED (Есть неисправность/Норма).
-Проверено на 042: 15 полей (BIOS "V4.6.5.4 R1.9.0 for D3302-A1x", UUID
+Проверено на S4-TEST: 15 полей (BIOS "V4.6.5.4 R1.9.0 for D3302-A1x", UUID
 41f9119a-…, System Name S4-TEST, OS "Windows Server 2012 R2 Standard",
 Power LED Вкл, Error LED Норма, + прежние модель/серийник/BMC/MAC/IP/asset/
 описание). Фронт (SI_ROWS) эти ключи уже отображает. npm test 31 pass.
@@ -1272,7 +1272,7 @@ Power LED Вкл, Error LED Норма, + прежние модель/серий
   detail.js loadHardware()/hwSection()/renderHWTable(); секции CPU/DIMM/RAID/
   питание/вентиляторы/температуры/напряжения/FRU, раскрытие по клику (как
   «Шаблоны»); кэш dbgHw/hwOpen. test/web-split обновлён.
-Проверено на 042: 2 CPU, 8 DIMM, 14 фанов, RAID Controller, PSU1/PSU2
+Проверено на S4-TEST: 2 CPU, 8 DIMM, 14 фанов, RAID Controller, PSU1/PSU2
 (55°/54°, 48 Вт), Total 96 Вт, Fully Redundant, 6 FRU-устройств
 (Chassis/MainBoard/MegaRAID/PSU1/PSU2). npm test 30 pass/1 skip.
 
@@ -1624,14 +1624,14 @@ login()+createConsole() внутри модуля).
   (без него кадров нет).
 - WS-кадрирование WITHOUT бит 0x8000 — сборка по frameSize (`_onFragmentWs`);
   Java-ветка не тронута (shim `this.sock` поверх ws).
-- Проверено на проде 206r (/api/connect 593): live, 1024x768@32, snapshot
+- Проверено на проде (сервер деплоя → S4-сервер): live, 1024x768@32, snapshot
   PNG, ввод «root»+Enter доходит. Кворки 8.05F: HTTPS/443 может молчать
-  (держать карточку на 80), SCCI OE=1633 нет (Error 31), веб-вход 593
+  (держать карточку на 80), SCCI OE=1633 нет (Error 31), веб-вход S4-сервера
   нестабилен. Страница: knowledge/irmc-s4-ivtp.md (обновлена), index.md.
 
-## [2026-12-09] query | 593: CD не виден — начато «чини монтирование» (не закончено)
+## [2026-12-09] query | S4-сервер: CD не виден — начато «чини монтирование» (не закончено)
 - Симптом: mount из приложения → `[cdmedia] ERR: отклонено (status 3)`; на ОС
-  593 (Proxmox) нет /dev/sr*, новых устройств с загрузки нет.
+  S4-сервера (Proxmox) нет /dev/sr*, новых устройств с загрузки нет.
 - Расшифровка status 3 (из /kvm/media/cdrom.js на BMC): CONNECTION_LOGIN_FAILED
   (1=accepted, 3=login failed, 5=perm denied, 8=max user). Т.е. НЕ «занято»,
   а ОТКАЗ АВТОРИЗАЦИИ — наш CDMEDIA-auth (Java-путь, туннель 443) не принят
@@ -1642,7 +1642,7 @@ login()+createConsole() внутри модуля).
   KVM_TOKEN из kvm_session_token. Затем F1-ACK status=1 → SCSI-цикл (наш
   SCSI-слой переиспользуется).
 - План: транспорт CDMEDIA поверх WS :9999 (аналогично shim'у видео), auth по
-  образцу cdrom.js; проверить привязку токена к IP (auth с 206r). CFR
+  образцу cdrom.js; проверить привязку токена к IP (auth с сервера деплоя). CFR
   скачан: /tmp/kilo/cfr.jar. Продолжить завтра.
 
 ## [2026-12-09] fix | восстановление после обрыва сессии (IBM APCP + wiki)
@@ -1655,21 +1655,21 @@ login()+createConsole() внутри модуля).
 - Всё в рабочей копии, не закоммичено (коммит — только по приказу).
 
 ## [2026-12-10] fix | виртуальный CD на 8.05F: корень F1=6 найден, транспорт реализован
-- Дамп WS-кадров ретранслятором на plaintext-стороне туннеля (206r): браузер
+- Дамп WS-кадров ретранслятором на plaintext-стороне туннеля, через сервер деплоя: браузер
   шлёт медиа-BINARY-фреймами (op=0x2, сырой IUSB) → F1=1; наш node —
   base64-TEXT (op=0x1) → F1=6 + close. Исправлено в `s4cmdir.js`
   (`_connectWs`: бинарные фреймы).
 - Второй баг: `_sendResponse` копировал только 32-б заголовок → BMC вечно
   реопрашивал TUR. По `m_cdimage.js` ответ = эхо всего запроса (61 б) +
   direction 0x80 + status@53 + resultLen@57 (u8/u32) + данные@61.
-- Валидация (прод-путь с 206r, infracontrol остановлен по приказу, затем
+- Валидация (прод-путь через сервер деплоя, infracontrol остановлен по приказу, затем
   перезапущен): F1=1, TUR→READ CAPACITY→TOC→READ(10), 57 КБ ISO отдано BMC.
 - Исключено опытами: токен (переиспользование валидно, как у браузера), IP,
   заголовки WS, HTTP-контекст, наличие видео-сессии. Один слот медиа на BMC
   (конкуренция прода = грязные опыты).
 - wiki: раздел «Виртуальный носитель на 8.05F» в irmc-s4-ivtp.md переписан
   (устаревший диагноз удалён); index.md обновлён.
-- Не верифицировано: /dev/sr* на ОС 593 (нет кредов Proxmox).
+- Не верифицировано: /dev/sr* на ОС S4-сервера (нет кредов Proxmox).
 - Всё в рабочей копии, НЕ закоммичено (коммит — только по приказу).
 
 ## [2026-12-10] perf | KVM: устранена 10-секундная задержка ввода (8.05F WS)
@@ -1688,4 +1688,12 @@ login()+createConsole() внутри модуля).
   перезагрузка = noVNC-reconnect. iframe теперь живут постоянно в fixed-оверлее
   `#novncHost`, который накладывается на активную площадку (resize/scroll
   перепозиционируют, fullscreen идёт по хосту).
-- Не деплоено на 206r (перезапуск/деплой — по приказу).
+- Не деплоено (перезапуск/деплой — по приказу).
+
+## [2026-12-10] query | диагностика ami-soc (живой S4): логов ошибок видео нет
+- Проверка по приказу: journald пуст (сервис пишет в /opt/infracontrol/logs/server-*.log);
+  за сегодня 0 ERR/error/warn. Кадровые дампы [ivtp] только при IVTP_DEBUG/IRMC_DEBUG=1.
+- Вывод: «не видно часть режимов» — молчаливые пути декода в console-ivtp.js
+  (unknown comp → raw :599; 16bpp PIII → raw :628; фильтр разрешений :572;
+  textFlags/act_bpp/charH не используются).
+- Недоделки ami-soc (графика + мышь) записаны в ROADMAP, п.16.
