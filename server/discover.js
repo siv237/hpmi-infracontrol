@@ -27,6 +27,9 @@ function postForm(secure, host, port, path, formBody, extraHeaders = {}) {
       'Content-Type': 'application/x-www-form-urlencoded',
       'Content-Length': Buffer.byteLength(formBody),
       'User-Agent': 'Mozilla/5.0',
+      // Fw 8.05F (RX300 S8): 401 без WWW-Authenticate, если запрос не
+      // «браузерный» — челлендж появляется только с Accept/Referer и т.п.
+      'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       ...extraHeaders,
     };
     const opts = secure ? { ...permissiveTlsOptions(), method: 'POST', headers } : { method: 'POST', headers };
