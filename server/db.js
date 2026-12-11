@@ -184,6 +184,23 @@ export function initDb(dbFile = DB_FILE) {
       text TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_events_ts ON events (ts);
+
+    -- Аудит управления: консольные сессии (ts_off NULL = идёт) и команды
+    -- (power/bmc-reset/iso — точка, ts_off = ts_on). Кто/когда/откуда.
+    CREATE TABLE IF NOT EXISTS audit (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ts_on INTEGER NOT NULL,
+      ts_off INTEGER,
+      server_id TEXT,
+      server_name TEXT,
+      kind TEXT NOT NULL,            -- console | power | bmc-reset | iso
+      actor TEXT,                    -- логин пользователя или имя токена
+      actor_type TEXT,               -- user | token
+      ip TEXT,                       -- адрес клиента (XFF/remoteAddress)
+      meta TEXT NOT NULL DEFAULT '{}'
+    );
+    CREATE INDEX IF NOT EXISTS idx_audit_srv ON audit (server_id, ts_on);
+    CREATE INDEX IF NOT EXISTS idx_audit_open ON audit (ts_off);
   `);
   // Живая база могла быть создана до трёхканальной/сетевой схемы —
   // доставляем недостающие колонки безопасно.
@@ -391,6 +408,71 @@ export function getEvents(limit = 100, serverId = null) {
     ? db.prepare('SELECT ts, server_id, kind, text FROM events WHERE server_id=? ORDER BY ts DESC, id DESC LIMIT ?').all(serverId, limit)
     : db.prepare('SELECT ts, server_id, kind, text FROM events ORDER BY ts DESC, id DESC LIMIT ?').all(limit);
   return rows.map((r) => ({ ts: new Date(r.ts).toISOString(), serverId: r.server_id, kind: r.kind, text: r.text }));
+}
+
+// === Аудит управления (кто / когда / откуда) ================================
+
+function auditRow(r) {
+  let meta = {}; try { meta = JSON.parse(r.meta || '{}'); } catch {}
+  return { id: r.id, tsOn: r.ts_on, tsOff: r.ts_off, serverId: r.server_id, serverName: r.server_name, kind: r.kind, actor: r.actor, actorType: r.actor_type, ip: r.ip, meta };
+}
+
+// Открыть сессионную запись (консоль). Возвращает id для auditClose.
+export function auditOpen({ serverId = null, serverName = null, kind, actor = null, actorType = null, ip = null, meta = {} }) {
+  if (!db) initDb();
+  const r = db.prepare('INSERT INTO audit (ts_on, server_id, server_name, kind, actor, actor_type, ip, meta) VALUES (?,?,?,?,?,?,?,?)')
+    .run(Date.now(), serverId, serverName, kind, actor, actorType, ip, JSON.stringify(meta || {}));
+  return Number(r.lastInsertRowid);
+}
+
+// Закрыть сессионную запись (идемпотентно: только незакрытую).
+export function auditClose(id, ts = Date.now()) {
+  if (!db || id == null) return;
+  db.prepare('UPDATE audit SET ts_off=? WHERE id=? AND ts_off IS NULL').run(ts, id);
+}
+
+// Точечная команда (питание/BMC/ISO): длительности нет — ts_off = ts_on.
+export function auditCommand({ serverId = null, serverName = null, kind, actor = null, actorType = null, ip = null, meta = {} }) {
+  if (!db) initDb();
+  const ts = Date.now();
+  db.prepare('INSERT INTO audit (ts_on, ts_off, server_id, server_name, kind, actor, actor_type, ip, meta) VALUES (?,?,?,?,?,?,?,?,?)')
+    .run(ts, ts, serverId, serverName, kind, actor, actorType, ip, JSON.stringify(meta || {}));
+}
+
+// Рестарт сервера: незакрытые сессии закрываем с пометкой interrupted.
+export function auditInterrupted(ts = Date.now()) {
+  if (!db) initDb();
+  const rows = db.prepare('SELECT id, meta FROM audit WHERE ts_off IS NULL').all();
+  for (const r of rows) {
+    let m = {}; try { m = JSON.parse(r.meta || '{}'); } catch {}
+    m.interrupted = true;
+    db.prepare('UPDATE audit SET ts_off=?, meta=? WHERE id=?').run(ts, JSON.stringify(m), r.id);
+  }
+  return rows.length;
+}
+
+export function auditActive() {
+  if (!db) initDb();
+  return db.prepare('SELECT * FROM audit WHERE ts_off IS NULL ORDER BY ts_on DESC').all().map(auditRow);
+}
+
+// Время последней консольной сессии каждого сервера (для дерева).
+export function auditLastConsole() {
+  if (!db) initDb();
+  const out = {};
+  for (const r of db.prepare("SELECT server_id, MAX(ts_on) AS ts FROM audit WHERE kind='console' GROUP BY server_id").all()) {
+    if (r.server_id) out[r.server_id] = r.ts;
+  }
+  return out;
+}
+
+export function auditList({ limit = 200, serverId = null, kind = null } = {}) {
+  if (!db) initDb();
+  const where = [], args = [];
+  if (serverId) { where.push('server_id=?'); args.push(serverId); }
+  if (kind) { where.push('kind=?'); args.push(kind); }
+  const sql = 'SELECT * FROM audit' + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY id DESC LIMIT ?';
+  return db.prepare(sql).all(...args, Math.min(limit, 1000)).map(auditRow);
 }
 
 // === Чтение (форматы совместимы со старыми API) ============================
@@ -687,6 +769,8 @@ export function prune(retentionDays = 30) {
     db.prepare('DELETE FROM config_changes WHERE ts < ?').run(cutoff);
     db.prepare('DELETE FROM versions WHERE ts < ?').run(cutoff);
     db.prepare('DELETE FROM avail_changes WHERE ts < ?').run(cutoff);
+    // Аудит чистим только закрытый: незакрытая строка — активная сессия.
+    db.prepare('DELETE FROM audit WHERE ts_off IS NOT NULL AND ts_off < ?').run(cutoff);
     db.exec('COMMIT');
   } catch (e) { db.exec('ROLLBACK'); throw e; }
 }

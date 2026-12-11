@@ -25,8 +25,9 @@ function showPage(id){
   if(id==='logs')loadLogs();
   if(id==='groups'){initGroupsPage();loadGroupsPage();}
   if(id==='templates')loadTemplates();
+  if(id==='audit')loadAudit();
 }
-const IMPLEMENTED=new Set(['servers','users','iso','overview','logs','groups','templates']);
+const IMPLEMENTED=new Set(['servers','users','iso','overview','logs','groups','templates','audit']);
 document.querySelectorAll('.nav-item').forEach(n=>{
   n.onclick=()=>{
     const id=n.getAttribute('data-id');

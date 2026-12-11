@@ -68,6 +68,20 @@ let activeCmdir = null;
 // Сессии входа: токен -> userId (см. /api/login, authUser)
 const authSessions = new Map();
 
+// Аудит: IP клиента (сервер слушает localhost, снаружи — nginx -> XFF) и
+// принципал-актор (логин пользователя / имя API-токена).
+function clientIp(req) {
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  const ip = xff || (req.socket && req.socket.remoteAddress) || '';
+  return ip.replace(/^::ffff:/, '');
+}
+function actorOf(u) {
+  if (!u) return { actor: null, actorType: null };
+  return u.type === 'token'
+    ? { actor: u.name || u.login || null, actorType: 'token' }
+    : { actor: u.login || null, actorType: 'user' };
+}
+
 // Разовая миграция старых блобов паролей пользователей в scrypt-хэши
 // (необратимое хранение; расшифровываемые AES-блобы — только креды серверов).
 // Ключ должен быть загружен ДО расшифровки — иначе блоб был бы потерян.
@@ -131,6 +145,9 @@ function createSession(name, host) {
 function closeSession(tokenOrSess) {
   const sess = typeof tokenOrSess === 'string' ? sessions.get(tokenOrSess) : tokenOrSess;
   if (!sess) return;
+  // Единая точка закрытия аудита: ручной disconnect, простой API, рестарт,
+  // релиз зависшей сессии — незакрытая запись закрывается везде.
+  if (sess.auditId != null) { try { db.auditClose(sess.auditId); } catch {} sess.auditId = null; }
   if (sess._refresh) clearInterval(sess._refresh);
   if (sess._keyframe) clearInterval(sess._keyframe);
   if (sess.cli) { try { sess.cli.close(); } catch {} }
@@ -415,6 +432,19 @@ const server = http.createServer(async (req, res) => {
     const sess = createSession(stored.name || stored.host, stored.host);
     sess.serverId = stored.id;   // для сохранения определённой платформы
     markApi(sess);
+    // Аудит: новая консольная сессия — кто, откуда, когда. Закрытие пишет
+    // closeSession (общая точка для всех путей завершения).
+    {
+      const ac = actorOf(req.user);
+      sess.actor = ac.actor; sess.actorType = ac.actorType; sess.actorIp = clientIp(req);
+      try {
+        sess.auditId = db.auditOpen({
+          serverId: stored.id, serverName: stored.name || stored.host, kind: 'console',
+          actor: ac.actor, actorType: ac.actorType, ip: sess.actorIp,
+          meta: { via: req.user && req.user.type === 'token' ? 'api-token' : 'browser' },
+        });
+      } catch {}
+    }
     try {
       await startSession(sess, stored.host, stored.username, stored.password || '', stored.port, stored.secure);
       await waitLive(sess, 10000);
@@ -1007,6 +1037,7 @@ const server = http.createServer(async (req, res) => {
       await ipmi.powerAction(creds, action);
       const st = await ipmi.readChassis(creds).catch(() => null);
       db.addEvent(body.serverId, 'warn', `Питание: ${ACT[action]} · ${req.user?.login || '?'}`);
+      { const ac = actorOf(req.user); db.auditCommand({ serverId: srv.id, serverName: srv.name || srv.host, kind: 'power', actor: ac.actor, actorType: ac.actorType, ip: clientIp(req), meta: { action } }); }
       return json(res, 200, { ok: true, action, power: st ? st.power : null });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e.message || e) });
@@ -1026,6 +1057,7 @@ const server = http.createServer(async (req, res) => {
       const r = await ipmi.mcReset(creds, mode);
       if (!r.sent) return json(res, 200, { ok: false, error: 'BMC не подтвердил сброс: ' + (r.raw || 'нет ответа') });
       db.addEvent(body.serverId, 'warn', `BMC: сброс контроллера (${mode}) · ${req.user?.login || '?'}`);
+      { const ac = actorOf(req.user); db.auditCommand({ serverId: srv.id, serverName: srv.name || srv.host, kind: 'bmc-reset', actor: ac.actor, actorType: ac.actorType, ip: clientIp(req), meta: { mode } }); }
       return json(res, 200, { ok: true, mode, sent: true });
     } catch (e) {
       return json(res, 200, { ok: false, error: String(e.message || e) });
@@ -1094,6 +1126,7 @@ const server = http.createServer(async (req, res) => {
     const m = await storage.setMount(body.serverId, img.meta, req.user?.login || null);
     const real = await realMount(srv, body.isoId).catch((e) => { console.error('[mount] редирект не удался:', e.message); return false; });
     db.addEvent(body.serverId, 'info', `Примонтирован ISO «${img.meta.name}» к ${srv.name || srv.host}` + (real ? '' : ' (ожидает открытой сессии)'));
+    { const ac = actorOf(req.user); db.auditCommand({ serverId: srv.id, serverName: srv.name || srv.host, kind: 'iso', actor: ac.actor, actorType: ac.actorType, ip: clientIp(req), meta: { op: 'mount', iso: img.meta.name } }); }
     return json(res, 200, { ok: true, mount: m, real });
   }
   // Отмонтировать (admin)
@@ -1102,13 +1135,18 @@ const server = http.createServer(async (req, res) => {
     const serverId = decodeURIComponent(url.pathname.slice('/api/mounts/'.length));
     if (!req.srvOk(serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
     const m = await storage.getMount(serverId);
+    let srv = null;
     if (m) {
       const list = await listServers(false);
-      const srv = list.find((s) => s.id === serverId);
+      srv = list.find((s) => s.id === serverId) || null;
       if (srv) realUnmount();
     }
     const ok = await storage.clearMount(serverId);
-    if (ok) db.addEvent(serverId, 'info', 'Отмонтирован ISO');
+    if (ok) {
+      db.addEvent(serverId, 'info', 'Отмонтирован ISO');
+      const ac = actorOf(req.user);
+      db.auditCommand({ serverId, serverName: srv ? (srv.name || srv.host) : null, kind: 'iso', actor: ac.actor, actorType: ac.actorType, ip: clientIp(req), meta: { op: 'unmount', iso: (m && m.isoName) || null } });
+    }
     return json(res, ok ? 200 : 404, { ok });
   }
 
@@ -1258,6 +1296,7 @@ const server = http.createServer(async (req, res) => {
     const list = [...sessions.values()].map((s) => ({
       token: s.token, serverId: s.serverId || null, name: s.name, host: s.host,
       state: s.state, width: s.width, height: s.height, engine: s.engine || null,
+      actor: s.actor || null, actorType: s.actorType || null, actorIp: s.actorIp || null, startedAt: s.startedAt || null,
       clients: s.clients ? s.clients.size : 0, apiToken: s.apiToken || null,
       hidLayout: s.hidLayout || null, lastApiAt: s.lastApiAt || null, lastFrameAt: s.lastFrameAt || null,
       status: (s.status || []).slice(-4),
@@ -1266,8 +1305,28 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/api/servers' && req.method === 'GET') {
-    try { return json(res, 200, { servers: filterServers(req.user, await listServers(false)) }); }
+    try {
+      const list = filterServers(req.user, await listServers(false));
+      // Аудит для дерева: живая консольная сессия (общая для всех браузеров —
+      // sessionsByHost глобальна) и время последней консоли из БД.
+      const last = db.auditLastConsole();
+      for (const s of list) {
+        const sess = [...sessions.values()].find((x) => (x.serverId && x.serverId === s.id) || (!x.serverId && x.host === s.host));
+        if (sess) s.consoleActive = { actor: sess.actor || null, actorType: sess.actorType || null, ip: sess.actorIp || null, since: sess.startedAt || null };
+        s.lastConsoleAt = last[s.id] || null;
+      }
+      return json(res, 200, { servers: list });
+    }
     catch (e) { return json(res, 500, { ok: false, error: String(e.message || e) }); }
+  }
+
+  // Журнал аудита: консольные сессии и команды (кто/когда/откуда).
+  if (url.pathname === '/api/audit' && req.method === 'GET') {
+    const limit = Number(url.searchParams.get('limit')) || 200;
+    const serverId = url.searchParams.get('serverId') || null;
+    const kind = url.searchParams.get('kind') || null;
+    const rows = db.auditList({ limit, serverId, kind }).filter((r) => req.srvOk(r.serverId));
+    return json(res, 200, { ok: true, audit: rows });
   }
 
   // Каталог модулей платформ (для вкладки «Шаблоны»): что предоставляет
@@ -1531,6 +1590,9 @@ server.on('upgrade', (req, socket, head) => {
 });
 
 // Слушаем только локальный адрес (наружу — nginx). HOST можно переопределить.
+// Прошлый процесс мог умереть с живыми сессиями — закрываем их в аудите
+// с пометкой interrupted (реально на BMC консоль могла остаться занятой).
+try { const nInt = db.auditInterrupted(); if (nInt) console.log(`[db] аудит: закрыто незавершённых сессий: ${nInt}`); } catch {}
 const HOST = process.env.HOST || '127.0.0.1';
 server.listen(PORT, HOST, () => {
   console.log(`iRMC Viewer bridge running at http://${HOST}:${PORT}`);

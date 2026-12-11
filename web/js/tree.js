@@ -56,13 +56,22 @@ function cmpGroups(a,b){
   if(at===1){const pa=a.match(/\d+/g).map(Number),pb=b.match(/\d+/g).map(Number);return (pa[0]-pb[0])||(pa[1]-pb[1]);}
   return a.localeCompare(b,'ru');
 }
+function fmtStamp(ts){ try{ return new Date(ts).toLocaleString('ru-RU',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}); }catch{ return ''; } }
 function leafHtml(s){
   const st=dbgStatus[s.id]||'off';
   const stLabel=st==='on'?'Онлайн':st==='err'?'Недоступен':'Нет данных';
+  // Правая метка: живая консоль (сессия глобальная — видна из любого
+  // браузера) > время последней консоли > статус опроса.
+  let nstCls=st, nstTxt=stLabel, nstTip='';
+  if(s.consoleActive){
+    nstCls='live'; nstTxt='Консоль: '+(s.consoleActive.actor||'—');
+    nstTip=' title="Сессия открыта: '+esc(s.consoleActive.actor||'?')+(s.consoleActive.actorType==='token'?' (API-токен)':'')+' · '+esc(s.consoleActive.ip||'?')+' · с '+esc(fmtStamp(s.consoleActive.since||Date.now()))+'"';
+  }
+  else if(s.lastConsoleAt){ nstCls='hist'; nstTxt='Консоль: '+fmtStamp(s.lastConsoleAt); }
   const cls=s.id===sel?' sel':'';
   return '<div class="tnode leaf sub'+cls+'" data-kind="leaf" data-id="'+s.id+'" draggable="'+(isAdmin()?'true':'false')+'">'
     +'<span class="st '+st+'"></span><span class="nm">'+esc(s.name||s.host)+'</span>'
-    +'<span class="nst '+st+'">'+stLabel+'</span>'
+    +'<span class="nst '+nstCls+'"'+nstTip+'>'+esc(nstTxt)+'</span>'
     +(isAdmin()?'<button class="del" title="Удалить">✕</button>':'')
     +'</div>';
 }
@@ -416,6 +425,10 @@ async function moveServerAsk(id){
   back.onclick=(ev)=>{if(ev.target===back)close();};
   inp.addEventListener('keydown',ev=>{if(ev.key==='Enter')ok();if(ev.key==='Escape')close();});
 }
+// Живые консольные сессии — серверное состояние: обновляем дерево по таймеру,
+// чтобы подключение из другого браузера стало видно без F5.
+setInterval(()=>{ const pg=$('page-servers'); if(pg&&pg.style.display!=='none') load(); }, 30000);
+
 // Восстановить выбор сервера и вкладку после F5 (BUG-001): select() сам
 // поднимает данные/консоль, затем применяем сохранённую вкладку детали.
 function restoreDetail(id){

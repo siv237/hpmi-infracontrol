@@ -29,6 +29,9 @@
 .tnode .nst{font-size:11px;color:var(--faint);margin-left:2px}
 .tnode .nst.on{color:var(--green);font-weight:600}
 .tnode .nst.err{color:var(--red);font-weight:600}
+/* Аудит консоли: живая сессия (открыта прямо сейчас) / время последней */
+.tnode .nst.live{color:var(--accent);font-weight:600}
+.tnode .nst.hist{color:var(--muted)}
 .tnode .del{margin-left:auto;color:#c6ccd8;background:none;border:none;font-size:14px;cursor:pointer;line-height:1;padding:2px 4px;opacity:0;transition:opacity .12s}
 .tnode:hover .del{opacity:1}
 .tnode .del:hover{color:var(--red)}

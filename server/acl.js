@@ -27,6 +27,7 @@ const EXACT = {
   'POST /api/platforms/probe': 'read',
   'GET /api/changes': 'read',
   'GET /api/events': 'read',
+  'GET /api/audit': 'read',
   'GET /api/versions': 'read',
   'GET /api/ipmi/sensors': 'read',
   'GET /api/ipmi/sel': 'read',
