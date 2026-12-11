@@ -162,6 +162,35 @@ export class IvtpClient {
     this._ws = null;          // экземпляр WebSocket (ws)
     this._wsmode = 'binary';  // выбранный субпротокол: 'binary' | 'base64'
     this._kaTimer = null;     // keepalive-таймер (HTML5)
+    // Заявка на мастер KVM (KVM_SHARING): после mc reset в SP-X живёт
+    // призрак-holder; без заявки 0x32 слайв не получает видео (см. BUG-009).
+    this._claimN = 0;
+    this._claimAt = 0;
+    this._promoted = false;
+  }
+
+  // Явная заявка «дать полный доступ» — пакет 0x32 SET_NEXT_MASTER size=0
+  // status=0 (кнопка request_full у нативного вьюера). BMC опрашивает
+  // holder-призрака; без ответа ~32 с таймаут → RESPONSE_TO_SLAVE+TIMEOUT →
+  // нас делают мастером, видеозахват стартует. Троттлинг: не чаще 1/10с,
+  // максимум 5 заявок на сессию.
+  _claimMaster(reason) {
+    if (!this._ws || this._promoted) return;
+    const now = Date.now();
+    if (this._claimN >= 5 || now - this._claimAt < 10000) return;
+    this._claimN++; this._claimAt = now;
+    if (DEBUG) console.log('[ivtp] TX 0x32 claim-master (' + reason + ') #' + this._claimN);
+    this.sock?.write(ivtpHdr(50, 0, 0));
+  }
+
+  // Запуск видеопотока: JViewer-последовательность [51 lockscreen=2][34
+  // power][40 macro][11 full]. Без неё SP-X после mc reset/призраков держит
+  // blank, даже если сессия валидирована и мастер (BUG-009).
+  _kickVideo() {
+    this.sock?.write(Buffer.concat([ivtpHdr(51, 1, 0), Buffer.from([2])]));
+    this.sock?.write(ivtpHdr(34, 0));
+    this.sock?.write(ivtpHdr(40, 0));
+    this.sock?.write(ivtpHdr(IVTP.GET_FULL_SCREEN, 0));
   }
 
   async start() {
@@ -374,21 +403,15 @@ export class IvtpClient {
         if (h.status === 0 || h.status === 1) {
           this.state = 'live';
           this.events.onStatus?.('session:valid');
-          if (this._ws) {
-            // HTML5-вьюер: после валидации только keepalive [57]/3с + один
-            // полный экран (BMC сам пушит кадры). Без [51]/[34]/[40] как у Java.
-            this._startKeepAlive();
-            this.sock?.write(ivtpHdr(IVTP.GET_FULL_SCREEN, 0));
-          } else {
-            // JViewer-последовательность после валидации (OnValidVideoSession):
-            // [51] lockscreen=2, [34] power, [40] macro, [11] полный экран.
-            // ВНИМАНИЕ: [28] SET_MOUSE_MODE и [55] SET_KBD_LANG с payload 0
-            // BMC воспринимает как ошибку и рвёт TCP через ~1.5с — не слать!
-            this.sock?.write(Buffer.concat([ivtpHdr(51, 1, 0), Buffer.from([2])]));
-            this.sock?.write(ivtpHdr(34, 0));
-            this.sock?.write(ivtpHdr(40, 0));
-            this.sock?.write(ivtpHdr(IVTP.GET_FULL_SCREEN, 0));
-          }
+          if (this._ws) this._startKeepAlive();
+          // JViewer-последовательность после валидации (OnValidVideoSession):
+          // [51] lockscreen=2, [34] power, [40] macro, [11] полный экран.
+          // ОБЯЗАТЕЛЬНА И В WS-РЕЖИМЕ: без [51]/[34]/[40] видеодвижок SP-X
+          // после mc reset/призраков не стартует — вечный blank (BUG-009,
+          // проверено репликой: кадры появляются через ~3 с после неё).
+          // ВНИМАНИЕ: [28] SET_MOUSE_MODE и [55] SET_KBD_LANG с payload 0
+          // BMC воспринимает как ошибку и рвёт TCP через ~1.5с — не слать!
+          this._kickVideo();
         } else {
           this.events.onError?.('S4: валидация сессии отклонена (status=' + h.status + ')');
           this.close();
@@ -398,6 +421,8 @@ export class IvtpClient {
         // BMC спрашивает клиентов -> JViewer отвечает повторным запросом
         // полного экрана; без отклика BMC рвёт сессию по таймауту.
         this.sock?.write(ivtpHdr(IVTP.GET_FULL_SCREEN, 0));
+        // >1 клиента = на BMC есть держатель (призрак) — заявляемся на мастер.
+        if (this._ws && body.length >= 260) this._claimMaster('active-clients=' + Math.round(body.length / 130));
         break;
       case IVTP.GET_USB_MOUSE_MODE: break;    // [10] текущий mouse-mode — игнор
       case IVTP.GET_KEYBD_LED:
@@ -405,10 +430,12 @@ export class IvtpClient {
         // начинает слать видеопоток. В Java-пути не требуется (там [51]/[11]).
         if (this._ws) this.sock?.write(ivtpHdr(IVTP.RESUME, 0));
         break;
-      case 32:
-      case 50: {
-        // KVM SHARING / PRIVILEGE: BMC сообщает, кто держит консоль
-        // (username 64B + IP 65B + index) и наш уровень (status).
+      case 32: { // 0x20 KVM_SHARING
+        // status = priv | (req<<8): priv 1=REQ_MASTER(спрос у нас, мы мастер),
+        // 2=WAIT_SLAVE(мы слайв, holder есть), 3=REQ_TIMEOUT_TO_MASTER,
+        // 4=RESPONSE_TO_SLAVE(ответ на нашу заявку), 6=SWITCH_MASTER(отдали).
+        const priv = h.status & 0xff;
+        const req = h.status >> 8;
         let who = '';
         if (body.length >= 129) {
           const u = body.subarray(0, 64).toString('latin1').replace(/\0.*$/, '').trim();
@@ -416,6 +443,30 @@ export class IvtpClient {
           who = ` holder=${u}@${ip}`;
         }
         this.events.onStatus?.(`kvm-sharing: status=${h.status}${who}`);
+        if (this._ws) {
+          if (priv === 2 || (priv === 0 && body.length >= 130)) this._claimMaster('wait-slave/holder');
+          else if (priv === 1 && body.length >= 130) {
+            // нас спрашивают (мы мастер) — авто-разрешаем полный доступ,
+            // как кнопка «Give full access» у нативного вьюера.
+            this.sock?.write(Buffer.concat([ivtpHdr(32, body.length, 1 | (0 << 8)), body]));
+            this.sock?.write(Buffer.concat([ivtpHdr(50, body.length, 1 | (0 << 8)), body]));
+          } else if (priv === 4 || priv === 3) {
+            this._promoted = true; // ответ на заявку / таймаут holder'а — мы мастер
+            this._kickVideo();
+          } else if (priv === 6) this._claimMaster('switched-away');
+        }
+        break;
+      }
+      case 50: { // 0x32 SET_NEXT_MASTER
+        const priv = h.status & 0xff;
+        this.events.onStatus?.(`kvm-sharing(next-master): status=${h.status}`);
+        if (this._ws) {
+          if (priv === 6 || priv === 4 || priv === 3) {
+            // полный доступ признан — заводим видеопоток (BUG-009).
+            this._promoted = true;
+            this._kickVideo();
+          } else if (priv === 2) this._claimMaster('wait-slave');
+        }
         break;
       }
       case IVTP.CONF_SERVICE_STATUS: break;   // [37] какие виртуальные носители есть
@@ -437,6 +488,9 @@ export class IvtpClient {
           this.events.onStatus?.('blank:no-signal');
           this.events.onFrame?.(this.fb, null);
         }
+        // blank при живом хосте = нас держат слайвом (призрак-holder) —
+        // заявляемся на мастер (BUG-009; троттлинг внутри).
+        this._claimMaster('blank');
         break;
       }
       case IVTP.STOP_IMMEDIATE:
