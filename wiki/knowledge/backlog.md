@@ -26,7 +26,13 @@
   В журнале видно: 5 разных sid за минуты. Старые портал-сессии висят на
   SP-X до своего таймаута и могут занимать KVM-слот. Чинить: переиспользовать
   webcookie/sid и `/kvm_session_token` (как уже сделано для media в index.js).
-- **Рестарт сервиса без graceful = призраки 0xd8** — исправлено (сигналы
-  доходят до node: KillMode=control-group + trap в start.sh + grace в bye()).
+- **Logout портала при закрытии сессии.** KVM-слот освобождается пакетом
+  KVM_DISCONNECT (сделано, 2026-12-11), но веб-сессия BMC (sid) не
+  закрывается: `/logout` и `/rpc/WEBSES/logout.asp` sid не инвалидируют —
+  найти рабочий способ или принять таймаут BMC.
+- ~~Рестарт сервиса без graceful = призраки 0xd8~~ — исправлено (сигналы
+  доходят до node: KillMode=control-group + trap в start.sh + grace в bye();
+  2026-12-11 добавлено: manualClose при bye, TERM-перед-SIGKILL в start.sh,
+  KVM_DISCONNECT в IVTP close, авто-реконнект фронта).
 - Проверять после каждого рестарта: `journalctl -u infracontrol | grep SIGKILL`
   — не должно быть.

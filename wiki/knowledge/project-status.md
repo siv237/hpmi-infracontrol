@@ -134,3 +134,13 @@
   выбирается в шапке; см. log 2026-09-07.
 - KVM-ввод кнопками тулбара — `POST /api/keys`; освобождение консоли —
   `POST /api/disconnect`.
+- Вкладка «Питание»: команды chassis (on/off/soft/reset/cycle) + **«Сброс BMC»**
+  (`ipmitool mc reset cold`, admin) с контролем возврата: опрос `mcAlive`
+  пишёт «BMC вернулся онлайн через N сек» или таймаут 4 мин. Сброс BMC —
+  штатное средство от залипших сессий/видеоканала SP-X (см.
+  [console-session-lifecycle.md](console-session-lifecycle.md)).
+- Вкладка «Консоль»: панель «Вставка текста в консоль» (поток через
+  `/api/text`, прогресс/пауза/стоп, сочетание раскладки) — см.
+  [api-tokens.md](api-tokens.md).
+- «Пользователи → API»: управление Bearer-токенами — см.
+  [api-tokens.md](api-tokens.md).

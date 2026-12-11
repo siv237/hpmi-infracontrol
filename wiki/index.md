@@ -71,6 +71,9 @@ LLM Wiki проекта iRMC Viewer (этап 1). Страницы в `wiki/`, �
 - [knowledge/api-tokens.md](knowledge/api-tokens.md) — API-токены (Bearer ic_...):
   уровни ro/rw/all, привязка к машинам, зоны маршрутов (acl.js), срок/отзыв/
   ротация, авто-освобождение KVM-консоли при простое агента; UI — «Пользователи → API».
+- [knowledge/console-session-lifecycle.md](knowledge/console-session-lifecycle.md) —
+  жизнь консольной сессии: переиспользование connect, штатная смерть
+  (KVM_DISCONNECT/bye/TERM-перед-KILL), авто-реконнект браузера, диагностика.
 - [knowledge/backlog.md](knowledge/backlog.md) — отложенные задачи
   (ретенция данных к «Параметрам сервера», растворение bmc-registry и пр.).
 - [knowledge/server-deploy.md](knowledge/server-deploy.md) — ⚙ служебная

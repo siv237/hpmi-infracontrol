@@ -1720,3 +1720,31 @@ login()+createConsole() внутри модуля).
 - Деплой стал умным: рестарт только при изменении ключа ядра (server/**,
   package.json, start.sh); фронтенд — без рестарта. Сигналы: KillMode=
   control-group, trap-форвардинг в start.sh, grace 1.5с в bye() для 0xd8.
+
+## [2026-12-11] query | Живой тест API консоли (S4-сервер) и фиксы по результатам
+- Полная цепочка по API: токен → connect → вход в ОС → nano → документ (EN+RU)
+  → сохранение → cat → disconnect; скрины на каждом шаге.
+- Найденное и исправленное: `/` отсутствовал в US-карте hid.js (скипался);
+  потеря первого HID-пакета после простоя (прогрев пустым отчётом в typeSteps);
+  `/api/keys` получил wait; fbNonZero считал только верх фреймбуфера (ложное
+  «нет видео») — теперь весь буфер.
+- Панель «Вставка текста в консоль» (вкладка «Консоль»): поток чанками через
+  /api/text с wait, прогресс/пауза/стоп; опция switch — сочетание переключения
+  раскладки (parseCombo в hid.js).
+- Разбор разрывов сессий: IVTP close не слал KVM_DISCONNECT (тип 54) — слот
+  SP-X оставался «зарезервированным», следующая сессия получала blank;
+  добавлен (проверено: кадр после рестарта за ~3 с). bye() ставит manualClose;
+  start.sh — TERM перед SIGKILL; фронт — reviveConsole (авто-реконнект после
+  рестарта ядра).
+- Страницы: новая knowledge/console-session-lifecycle.md; обновлены
+  api-tokens.md, irmc-s4-ivtp.md (KVM_DISCONNECT), backlog.md, index.md.
+- Тесты: hid +7 (/, parseCombo, switchSteps), web-split доведён до зелёного
+  (power.js/console-paste.js/reviveConsole/novncHost-runtime-id) — 51/51.
+
+## [2026-12-11] ingest | Кнопка «Сброс BMC»; IBM IMM: проба по 443, логин USERID
+- Вкладка «Питание»: «Сброс BMC» (`ipmitool mc reset cold`, admin) с
+  подтверждением и контролем возврата (`mcAlive`, «вернулся через N сек» /
+  таймаут 4 мин). Средство от залипшего видеоканала/сессий SP-X.
+- IBM IMM: «не найден модуль платформы» у живых машин — веб-проба ходила на
+  http:80 (пустой redirect); чинится пробой на https:443. Логин BMC —
+  `USERID`, не `administrator`. Обновлена ibm-imm.md.

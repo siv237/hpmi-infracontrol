@@ -51,6 +51,27 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"serverId":"<id>"}' $B/api/c
 curl -X POST -H "Authorization: Bearer $TOKEN" -d '{"token":"<ct>","steps":[...]}' $B/api/keys
 ```
 
+## Ввод: /api/keys и /api/text
+
+- `POST /api/keys {token, steps:[{c,d}], delay?, wait?}` — сырые HID-шаги;
+  `wait:true` — ответ после исполнения очереди (агенту не надо угадывать лаг).
+- `POST /api/text {token, text, wait?, delay?, layout?, switch?}` — серверный
+  конвертер текст→HID (`server/hid.js`): US + кириллица ЙЦУКЕН (Alt+Shift),
+  `.`/`,`/`/` следуют раскладке; раскладка хранится на сессии (`hidLayout`).
+  `switch` — сочетание переключения раскладки (`"alt+shift"`, `"ctrl+shift"`,
+  `"win+space"`, разбор `parseCombo`), 400 на мусоре.
+- Потеря первого HID-пакета после паузы (S4): `typeSteps` прогревает канал
+  пустым отчётом при простое >2 с (иначе «abc» набиралось как «bc»).
+- UI: панель «Вставка текста в консоль» на вкладке «Консоль»
+  (`web/js/console-paste.js`) — поток чанками по 24 симв. через /api/text
+  (wait), прогресс, пауза, стоп, поле сочетания раскладки.
+
+## Наблюдаемость
+
+- `GET /api/sessions` (admin) — все консольные сессии ядра (правило одной
+  консоли): состояние, экран, kvm-sharing holder. Жизненный цикл и грабли —
+  [console-session-lifecycle.md](console-session-lifecycle.md).
+
 ## KVM-сессии от токенов: авто-освобождение узла
 
 Одна консоль на BMC; упавший агент без `/api/disconnect` «забивал» узел
