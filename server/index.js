@@ -1621,6 +1621,7 @@ function shutdownAllSessions() {
   if (shuttingDown) return;
   shuttingDown = true;
   for (const sess of [...sessions.values()]) {
+    sess.manualClose = true; // не плодить реконнекты при остановке
     try { closeSession(sess); } catch { }
   }
   try { wss.close(); } catch { }

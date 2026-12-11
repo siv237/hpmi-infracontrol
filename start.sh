@@ -70,10 +70,23 @@ if [ ! -d node_modules ]; then
 fi
 
 # Free the port if something is already bound to it (a stale/other instance).
+# СНАЧАЛА штатно просим остановиться (TERM -> bye(): закрытие сессий iRMC,
+# освобождение KVM-слотов), и лишь если не встало — жёстко добиваем.
+# fuser -k без TERM = SIGKILL: BMC не получает KVM_DISCONNECT, слоты висят.
 if ss -ltn 2>/dev/null | awk '{print $4}' | grep -q ":${PORT}\$"; then
-  echo "Port ${PORT} is busy -> killing the old instance"
-  fuser -k "${PORT}/tcp" 2>/dev/null || true
-  sleep 1
+  echo "Port ${PORT} is busy -> TERM the old instance (graceful session close)"
+  OLD_PIDS="$(ss -ltnp "sport = :${PORT}" 2>/dev/null | grep -oE 'pid=[0-9]+' | cut -d= -f2 | sort -u || true)"
+  # shellcheck disable=SC2086
+  for p in $OLD_PIDS; do kill -TERM "$p" 2>/dev/null || true; done
+  for _ in $(seq 1 60); do
+    ss -ltn 2>/dev/null | awk '{print $4}' | grep -q ":${PORT}\$" || break
+    sleep 0.25
+  done
+  if ss -ltn 2>/dev/null | awk '{print $4}' | grep -q ":${PORT}\$"; then
+    echo "Old instance ignored TERM -> SIGKILL"
+    fuser -k "${PORT}/tcp" 2>/dev/null || true
+    sleep 1
+  fi
 fi
 
 LOG_DIR="${LOG_DIR:-$SCRIPT_DIR/logs}"

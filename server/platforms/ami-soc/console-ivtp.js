@@ -822,7 +822,14 @@ export class IvtpClient {
     this._closed = true;
     if (this._kaTimer) { clearInterval(this._kaTimer); this._kaTimer = null; }
     try { this.sock?.write(ivtpHdr(IVTP.STOP_IMMEDIATE, 0)); } catch {}
-    try { this.sock?.destroy(); } catch {}
+    // KVM_DISCONNECT (54) — штатное освобождение KVM-слота SP-X. Без него BMC
+    // держит слот «зарезервированным для реконнекта» (RECONNECT=1): следующая
+    // сессия становится слайвом и получает blank до ручного раздела слота.
+    try { this.sock?.write(ivtpHdr(IVTP.KVM_DISCONNECT, 0)); } catch {}
+    // Не рвём сокет мгновенно: дать пакету уйти (TLS-шим write очередь не
+    // держит; ws.close штатно дозаписывает очередь сам).
+    const s = this.sock;
+    setTimeout(() => { try { s?.destroy(); } catch {} }, 150);
     this.events.onExit?.();
   }
 }

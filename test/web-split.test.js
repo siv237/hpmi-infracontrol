@@ -86,7 +86,7 @@ const EXPECTED_FUNCTIONS = [
   // tree-controls
   'openDlg','dlgCheckHtml',
   // console
-  'showMsg','conOf','curCon','curToken','novncHost','positionHost','showConsole','startSnapshotLoop','connectConsole','disconnectConsole','sendKeys','tapKey',
+  'showMsg','conOf','curCon','curToken','novncHost','positionHost','showConsole','startSnapshotLoop','reviveConsole','connectConsole','disconnectConsole','sendKeys','tapKey',
   // console-paste (вставка текста в консоль потоком)
   'pasteSetUi','pasteProgress','pasteSend',
   // layout

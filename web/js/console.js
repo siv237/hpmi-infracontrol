@@ -65,6 +65,20 @@ function showConsole(){
 
 // live view: poll серверный декодированный фреймбуфер выбранного сервера
 // и рисуем на canvas — надёжно для статичных/чёрных экранов (запасной канал).
+// сессия ядра умерла (рестарт сервера/таймаут) — токен больше не жив:
+// сбрасываем состояние и поднимаем заново через /api/connect (тот же serverId,
+// правило одной сессии не нарушается — connect переисподнимает консоль).
+function reviveConsole(){
+  const id=sel; if(!id)return;
+  const con=conOf(id);
+  if(!con.connected)return;
+  con.connected=false; con.token=null;
+  if(con.iframe){ con.iframe.remove(); con.iframe=null; }
+  showConsole();
+  snack('Сессия прервана — переподключаюсь…');
+  connectConsole(id,0);
+}
+
 function startSnapshotLoop(){
   if(_snapTimer) clearInterval(_snapTimer);
   const cv=$('cv');
@@ -72,7 +86,9 @@ function startSnapshotLoop(){
     const token=curToken(); if(!token)return;
     try{
       const r=await fetch('/api/snapshot/'+encodeURIComponent(token),{headers:sessionHeaders()});
+      if(r.status===404){ reviveConsole(); return; }
       const j=await r.json();
+      if(!j.ok && /no session/.test(j.error||'')){ reviveConsole(); return; }
       if(j.ok && j.png){ const img=new Image(); img.onload=()=>{ if(cv.width!==j.width){cv.width=j.width;cv.height=j.height;} cv.getContext('2d').drawImage(img,0,0); }; img.src=j.png; }
     }catch{}
   };
