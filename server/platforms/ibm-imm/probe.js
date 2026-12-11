@@ -36,17 +36,28 @@ export function matchImm(status, body) {
 }
 
 export async function probe(cfg, sdk, { tries = 2, pauseMs = 2000 } = {}) {
-  const { host, port = 443, secure = true } = cfg || {};
+  const { host } = cfg || {};
   if (!host) return null;
-  for (let i = 0; i < tries; i++) {
-    const r = await plainGet(secure, host, port, '/');
-    if (r) {
-      if (matchImm(r.status, r.body)) {
-        return { matched: true, confidence: 0.85, info: { title: 'IBM IMM web', web: `https://${host}:${port}` } };
+  // Ядро несёт port/secure из servers.json (часто 80/http по умолчанию), а
+  // IMM отдаёт сигнатуру только на HTTPS:443 (HTTP:80 — пустой 301). Пробуем
+  // переданную пару, затем декларированную 443/https.
+  const combos = [];
+  const push = (secure, port) => {
+    if (!combos.some((c) => c.secure === secure && c.port === port)) combos.push({ secure, port });
+  };
+  push(!!cfg.secure, Number(cfg.port) || 443);
+  push(true, 443);
+  for (const { secure, port } of combos) {
+    for (let i = 0; i < tries; i++) {
+      const r = await plainGet(secure, host, port, '/');
+      if (r) {
+        if (matchImm(r.status, r.body)) {
+          return { matched: true, confidence: 0.85, info: { title: 'IBM IMM web', web: `https://${host}:${port}` } };
+        }
+        break; // сеть жива, но не IMM на этой паре — пробуем следующую
       }
-      return null; // сеть жива, но не IMM — дальше не долбим
+      await sleep(pauseMs);
     }
-    await sleep(pauseMs);
   }
   if (sdk?.log) sdk.log(`[platforms] ibm-imm probe: ${host} недоступен`);
   return null;

@@ -28,7 +28,9 @@ export async function fetchKvmToken(cfg) {
   const host = cfg.host;
   const username = cfg.username || '';
   const password = cfg.password || '';
-  const port = cfg.port || 443;
+  // Веб IMM всегда 443 (см. req()); в имени JNLP должен быть веб-порт BMC,
+  // а не port из servers.json (там часто 80 по умолчанию).
+  const port = 443;
   const lbody = 'user=' + encodeURIComponent(username) + '&password=' + encodeURIComponent(password) + '&SessionTimeout=3600';
   const login = await req(host, 'POST', '/data/login', {
     body: lbody,

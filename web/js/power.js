@@ -50,6 +50,55 @@ async function sendPower(id, act) {
   }
 }
 
+// Сброс контроллера BMC (mc reset cold) + контроль возврата: BMC молчит
+// 1-3 минуты, потом снова отвечает на IPMI. Опрашиваем /api/ipmi/bmc-status
+// каждые 5 с до 4 минут; результат — в строку состояния и snack.
+async function bmcResetFlow(id) {
+  if (pwBusy || !id) return;
+  if (!confirm('Сбросить контроллер BMC? Хост не перезагрузится, но консоль/KVM прервутся на 1–3 минуты.')) return;
+  pwBusy = true;
+  const btn = document.querySelector('#pane-power .tool-btn[data-act="bmc-reset"]');
+  const st = $('pwBmcState');
+  document.querySelectorAll('#pane-power .pw-btns .tool-btn').forEach((b) => b.disabled = true);
+  const setState = (txt, cls) => { if (st) { st.style.display = txt ? '' : 'none'; st.className = cls || 'pw-ok'; st.textContent = txt; } };
+  try {
+    const j = await api('/api/ipmi/bmc-reset', { method: 'POST', body: JSON.stringify({ serverId: id, mode: 'cold' }) });
+    if (!j || !j.ok) { snack('Сброс BMC: ' + ((j && j.error) || 'нет ответа')); return; }
+    snack('Сброс BMC отправлен, жду возвращения…');
+    setState('BMC перезагружается…', 'pw-ok');
+    const t0 = Date.now();
+    const deadline = 240000;
+    await new Promise((r) => setTimeout(r, 20000)); // BMC гарантированно молчит первые секунды
+    for (;;) {
+      if (sel !== id || tab !== 'power') { setState(''); break; }
+      const s = await api('/api/ipmi/bmc-status?serverId=' + encodeURIComponent(id), { _noKick: true });
+      if (s && s.alive) {
+        const sec = Math.round((Date.now() - t0) / 1000);
+        setState('BMC вернулся онлайн (' + sec + ' с)', 'pw-ok');
+        snack('BMC вернулся онлайн через ' + sec + ' с');
+        break;
+      }
+      const sec = Math.round((Date.now() - t0) / 1000);
+      setState('BMC перезагружается… ' + sec + ' с', 'pw-ok');
+      if (Date.now() - t0 > deadline) {
+        setState('BMC не вернулся за 4 мин — проверьте вручную', 'pw-fault');
+        snack('BMC не вернулся за 4 минуты');
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+    setTimeout(() => { if (sel === id && tab === 'power') loadPower(id); }, 1500);
+  } finally {
+    pwBusy = false;
+    document.querySelectorAll('#pane-power .pw-btns .tool-btn').forEach((b) => b.disabled = false);
+    if (btn) btn.disabled = false;
+  }
+}
+
 document.querySelectorAll('#pane-power .pw-btns .tool-btn').forEach((b) => {
-  b.onclick = () => sendPower(sel, b.getAttribute('data-act'));
+  b.onclick = () => {
+    const act = b.getAttribute('data-act');
+    if (act === 'bmc-reset') return bmcResetFlow(sel);
+    return sendPower(sel, act);
+  };
 });

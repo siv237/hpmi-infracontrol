@@ -68,6 +68,9 @@ LLM Wiki проекта iRMC Viewer (этап 1). Страницы в `wiki/`, �
   Avocent-вьювера (`raw/avctIBMViewer__V030321.jar`): ProtocolAPCP, TLS:3900,
   AVSP-сессия, кодеки DVC7/DVC15/DVC23, HID/`MOUSE_POSITION`; план моста
   (видео+клавиатура+мышь) для `platforms/ibm-imm/`.
+- [knowledge/api-tokens.md](knowledge/api-tokens.md) — API-токены (Bearer ic_...):
+  уровни ro/rw/all, привязка к машинам, зоны маршрутов (acl.js), срок/отзыв/
+  ротация, авто-освобождение KVM-консоли при простое агента; UI — «Пользователи → API».
 - [knowledge/backlog.md](knowledge/backlog.md) — отложенные задачи
   (ретенция данных к «Параметрам сервера», растворение bmc-registry и пр.).
 - [knowledge/server-deploy.md](knowledge/server-deploy.md) — ⚙ служебная

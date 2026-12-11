@@ -19,11 +19,14 @@ import { checkChannels, ping as pingChannel, tcpPort } from './channels.js';
 import { matchBmcModule } from './bmc-registry.js';
 import { listServers, saveServer, deleteServer, getServer, updateServer, setServerPlatform } from './store.js';
 import { listUsers, saveUser, updateUser, deleteUser, verifyPasswordByLogin, updatePassword, migrateLegacy } from './users-store.js';
+import { listTokens, createToken, updateToken, deleteToken, verifyToken, LEVELS } from './tokens-store.js';
+import { tokenAllows, serverAllowed, filterServers, isAdminPrincipal } from './acl.js';
 import { decrypt as decryptLegacyBox, getKey } from './crypto-box.js';
 import { discover, getSession, inventory, parseInventory, webAuthDiag } from './discover.js';
 import { probe } from './probe.js';
 import { attachVnc } from './vnc.js';
 import { encodePng, saveScreenshot } from './png.js';
+import { textToHid } from './hid.js';
 import * as iso from './iso.js';
 
 const PORT = Number(process.env.PORT || 1845);
@@ -135,6 +138,27 @@ function closeSession(tokenOrSess) {
   sessions.delete(sess.token);
 }
 
+// Очередь печати на сессию: нажатия из разных запросов (/api/keys, /api/text)
+// исполняются строго по порядку и не перемешиваются между собой.
+function typeSteps(s, steps, delayMs = 25) {
+  s.typeQ = (s.typeQ || Promise.resolve()).then(async () => {
+    // Первый HID-пакет после паузы иногда не доходит до гостя (проверено на
+    // живом S4: теряется первый символ батча — «abc» набиралось как «bc»).
+    // Разогреваем канал пустым отчётом (всё отпущено — состояние уровня,
+    // повтор безвреден): он принимает на себя возможную потерю.
+    if (steps.length && s.cli && typeof s.cli.keyEvent === 'function' && Date.now() - (s.lastHidAt || 0) > 2000) {
+      try { s.cli.keyEvent(0, false); } catch (e) { if (process.env.IRMC_DEBUG === '1') console.log('[keys] warmup failed:', e?.message); }
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+    for (const st of steps) {
+      try { s.key(st.c, !!st.d); } catch (e) { if (process.env.IRMC_DEBUG === '1') console.log('[keys] key failed:', e?.message); }
+      s.lastHidAt = Date.now();
+      await new Promise((r) => setTimeout(r, delayMs));
+    }
+  });
+  return s.typeQ;
+}
+
 // digest login with retries; httpdata is NOT cached (session material, and a
 // stale token makes the AVR drop the video stream after the handshake).
 // Используется диагностикой (/api/test); консоль/медиа логинятся через модуль.
@@ -216,13 +240,21 @@ const server = http.createServer(async (req, res) => {
 
   // --- API ---------------------------------------------------------------
 
-  // Авторизация: все /api/* требуют входа (сессия из Authorization/X-Session),
-  // кроме страницы входа и выхода. Роль текущего пользователя — req.user.
+  // Авторизация: все /api/* требуют входа (сессия браузера или API-токен из
+  // Authorization: Bearer), кроме страницы входа и выхода. Роль текущего
+  // пользователя — req.user; для токенов это принципал {type:'token',...}.
+  // Разрешение сервера для токена (привязка к машинам) — req.srvOk(id).
+  req.srvOk = () => true;
   const AUTH_OPEN = ['/api/login', '/api/logout', '/api/me', '/api/me/password'];
   if (url.pathname.startsWith('/api/') && !AUTH_OPEN.includes(url.pathname)) {
     const au = await authUser(req);
     if (!au) return json(res, 401, { ok: false, error: 'требуется вход' });
     req.user = au;
+    req.srvOk = (id) => serverAllowed(au, id);
+    // API-токен: уровень ro/rw/all ограничивает зону маршрута (server/acl.js).
+    if (au.type === 'token' && !tokenAllows(au, req.method, url.pathname)) {
+      return json(res, 403, { ok: false, error: 'токен не имеет прав на эту операцию' });
+    }
   }
 
   // Локальные настройки отображения (data/ui.json, вне git): например,
@@ -244,7 +276,7 @@ const server = http.createServer(async (req, res) => {
   // через поля root/group (servers.json). Дерево смешивает: объявленное +
   // фактическое по серверам.
   if (url.pathname === '/api/ui' && req.method === 'PUT') {
-    if (req.user.role !== 'admin') return json(res, 403, { ok: false, error: 'требуются права администратора' });
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: 'требуются права администратора' });
     const body = await readJson(req, res);
     if (!body) return;
     try {
@@ -320,6 +352,7 @@ const server = http.createServer(async (req, res) => {
       if (body.serverId) {
         const stored = await getServer(body.serverId);
         if (!stored) return json(res, 404, { ok: false, error: 'server not found' });
+        if (!req.srvOk(body.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
         // Get a fresh per-session httpdata + AVR port via digest login.
         cfg = await getSession(stored);
       } else {
@@ -343,6 +376,10 @@ const server = http.createServer(async (req, res) => {
     let stored;
     try { stored = await getServer(body.serverId); } catch { return json(res, 400, { ok: false, error: 'local read failed' }); }
     if (!stored) return json(res, 404, { ok: false, error: 'server not found' });
+    if (!req.srvOk(stored.id)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
+    // Сессия, поднятая API-токеном, помечается: такие закрываются по простою
+    // (упавший агент без /api/disconnect не должен навечно занимать консоль).
+    const markApi = (s) => { if (req.user && req.user.type === 'token') { s.apiToken = req.user.id; s.lastApiAt = Date.now(); } };
     // The iRMC console is single-session and fragile: REUSE the existing live
     // session (do NOT open a second console, which is what knocks the device
     // into 503). Any number of browser clients attach to that one session and
@@ -352,12 +389,12 @@ const server = http.createServer(async (req, res) => {
     const existing = sessionsByHost.get(stored.host);
     if (existing && sessions.get(existing)) {
       const es = sessions.get(existing);
-      if (es.state === 'live') return json(res, 200, { ok: true, token: es.token, name: es.name, host: es.host, width: es.width, height: es.height, state: es.state });
+      if (es.state === 'live') { markApi(es); return json(res, 200, { ok: true, token: es.token, name: es.name, host: es.host, width: es.width, height: es.height, state: es.state }); }
       if (es.state === 'starting') {
         const stuck = Date.now() - (es.startedAt || Date.now()) > 8000 && es.width === 0;
         if (!stuck) {
           await waitLive(es, 6000);
-          if (es.state === 'live') return json(res, 200, { ok: true, token: es.token, name: es.name, host: es.host, width: es.width, height: es.height, state: es.state });
+          if (es.state === 'live') { markApi(es); return json(res, 200, { ok: true, token: es.token, name: es.name, host: es.host, width: es.width, height: es.height, state: es.state }); }
         }
         // fall through: release the stale session and open a fresh console
         es.manualClose = true; // осознанный релиз зависшей — без авто-реконнекта
@@ -368,6 +405,7 @@ const server = http.createServer(async (req, res) => {
         if (es.reconnectTimer) { clearTimeout(es.reconnectTimer); es.reconnectTimer = null; }
         restartSession(es).catch(() => scheduleReconnect(es));
         await waitLive(es, 8000);
+        markApi(es);
         return json(res, 200, { ok: true, token: es.token, name: es.name, host: es.host, width: es.width, height: es.height, state: es.state });
       } else {
         es.manualClose = true;
@@ -376,6 +414,7 @@ const server = http.createServer(async (req, res) => {
     }
     const sess = createSession(stored.name || stored.host, stored.host);
     sess.serverId = stored.id;   // для сохранения определённой платформы
+    markApi(sess);
     try {
       await startSession(sess, stored.host, stored.username, stored.password || '', stored.port, stored.secure);
       await waitLive(sess, 10000);
@@ -393,6 +432,8 @@ const server = http.createServer(async (req, res) => {
     const token = decodeURIComponent(url.pathname.slice('/api/snapshot/'.length));
     const s = sessions.get(token);
     if (!s || !s.cli) return json(res, 404, { ok: false, error: 'no session' });
+    if (s.serverId && !req.srvOk(s.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
+    s.lastApiAt = Date.now();
     // Единый путь через sess.fb(): S2 — getRGB() (палитра→0x00RRGGBB),
     // S4/IVTP — pix напрямую (уже 0x00RRGGBB). Раньше брали s.cli.fb.getRGB,
     // которого у IvtpFramebuffer нет → снимок S4 всегда был пустым.
@@ -413,12 +454,16 @@ const server = http.createServer(async (req, res) => {
     const token = decodeURIComponent(url.pathname.slice('/api/session/'.length));
     const s = sessions.get(token);
     if (!s) return json(res, 404, { ok: false, error: 'no session' });
+    if (s.serverId && !req.srvOk(s.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
+    s.lastApiAt = Date.now();
     let fbNonZero = -1;
     try {
       const c = s.cli;
       if (c && c.fb && c.fb.pix) {
-        let nz = 0; const end = Math.min(c.fb.pix.length, 400000);
-        for (let i = 0; i < end; i++) if (c.fb.pix[i] !== 0) nz++;
+        // Весь буфер, не «первые 400k»: консоль — чёрный фон с текстом внизу,
+        // усечённая выборка давала ложный «нет видео» при живом кадре.
+        let nz = 0;
+        for (let i = 0; i < c.fb.pix.length; i++) if (c.fb.pix[i] !== 0) nz++;
         fbNonZero = nz;
       }
     } catch {}
@@ -433,15 +478,47 @@ const server = http.createServer(async (req, res) => {
     if (!body) return;
     const s = sessions.get(body.token);
     if (!s || !s.cli) return json(res, 404, { ok: false, error: 'no session' });
-    const steps = Array.isArray(body.steps) ? body.steps.slice(0, 64) : [];
-    (async () => {
-      for (const st of steps) {
-        if (!st || typeof st.c !== 'number') continue;
-        try { s.key(st.c, !!st.d); } catch {}
-        await new Promise((r) => setTimeout(r, 25));
-      }
-    })();
+    if (s.serverId && !req.srvOk(s.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
+    s.lastApiAt = Date.now();
+    const steps = (Array.isArray(body.steps) ? body.steps : []).filter((st) => st && typeof st.c === 'number').slice(0, 4096);
+    const delay = Math.max(5, Math.min(200, Number(body.delay) || 25));
+    const q = typeSteps(s, steps, delay);
+    // wait=true — отвечать после исполнения очереди (агент может сразу снимать
+    // кадр, не угадывая лаг гостя). Как в /api/text.
+    if (body.wait) {
+      const budget = steps.length * delay + 3000;
+      const typed = await Promise.race([q.then(() => true), new Promise((r) => setTimeout(() => r(false), budget))]);
+      return json(res, 200, { ok: true, steps: steps.length, typed });
+    }
     return json(res, 200, { ok: true, steps: steps.length });
+  }
+
+  // Ввод ТЕКСТОМ (агентный путь): {token, text} — сервер конвертирует строку
+  // в HID-нажатия (server/hid.js): US-раскладка, shift для регистра,
+  // кириллица через ЙЦУКЕН с Alt+Shift, '\n' = Enter. Опции: wait=true —
+  // отвечать после набора; delay — пауза мс/шаг (25); layout='us'|'ru' —
+  // принудительная отправная раскладка (по умолчанию состояние сессии).
+  // Ответ: {ok, chars, steps, skipped, layout} — layout итоговый, хранится
+  // на сессии, следующий вызов продолжает с него.
+  if (url.pathname === '/api/text' && req.method === 'POST') {
+    const body = await readJson(req, res);
+    if (!body) return;
+    const s = sessions.get(body.token);
+    if (!s || !s.cli) return json(res, 404, { ok: false, error: 'no session' });
+    if (s.serverId && !req.srvOk(s.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
+    s.lastApiAt = Date.now();
+    const text = String(body.text ?? '').slice(0, 2048);
+    const start = body.layout === 'ru' ? 'ru' : body.layout === 'us' ? 'us' : (s.hidLayout || 'us');
+    const { steps, skipped, layout } = textToHid(text, { startLayout: start });
+    s.hidLayout = layout;
+    const delay = Math.max(5, Math.min(200, Number(body.delay) || 25));
+    const q = typeSteps(s, steps, delay);
+    if (body.wait) {
+      const budget = steps.length * delay + 3000;
+      const typed = await Promise.race([q.then(() => true), new Promise((r) => setTimeout(() => r(false), budget))]);
+      return json(res, 200, { ok: true, chars: text.length, steps: steps.length, skipped, layout, typed });
+    }
+    return json(res, 200, { ok: true, chars: text.length, steps: steps.length, skipped, layout });
   }
 
   // Закрыть консольную сессию: освобождает iRMC (ClientDisconnect 0xd8),
@@ -452,6 +529,7 @@ const server = http.createServer(async (req, res) => {
     if (!body) return;
     const s = sessions.get(body.token);
     if (!s) return json(res, 200, { ok: true, gone: true });
+    if (s.serverId && !req.srvOk(s.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
     s.manualClose = true; // ручное отключение — авто-реконнект не нужен
     closeSession(s);
     return json(res, 200, { ok: true });
@@ -471,6 +549,7 @@ const server = http.createServer(async (req, res) => {
     // инлайн-конфиг из модалки «Добавить» (до сохранения).
     let cfg = { ...body };
     if (body.serverId) {
+      if (!req.srvOk(body.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
       try { cfg = await getServer(body.serverId); } catch { return json(res, 400, { ok: false, error: 'server not found' }); }
       if (!cfg) return json(res, 404, { ok: false, error: 'server not found' });
     }
@@ -531,6 +610,7 @@ const server = http.createServer(async (req, res) => {
     let cfg;
     try { cfg = body.serverId ? await getServer(body.serverId) : body; } catch { return json(res, 400, { ok: false, error: 'local read failed' }); }
     if (!cfg) return json(res, 400, { ok: false, error: 'server not found' });
+    if (body.serverId && !req.srvOk(body.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
     // Инвентарь: веб (модель/BIOS/OS) + IPMI (FRU/mc info) — ОБЪЕДИНЯЕМ.
     // Для iRMC S4 веб-инвентарь пуст (нет веб-сессии для контента) — тогда
     // данные целиком берутся из IPMI. Веб-значения приоритетнее при совпадении.
@@ -577,6 +657,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/hardware' && req.method === 'GET') {
     const serverId = url.searchParams.get('serverId');
     if (!serverId) return json(res, 400, { ok: false, error: 'serverId required' });
+    if (!req.srvOk(serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
     const cached = db.getHardware(serverId);
     // Offline-first: только последний удачный снимок (мгновенно, с меткой).
     if (url.searchParams.get('cached') === '1') {
@@ -600,6 +681,7 @@ const server = http.createServer(async (req, res) => {
   // Офлайн-данные: последний снимок инвентаря сервера (из БД)
   if (url.pathname.startsWith('/api/last-known/') && req.method === 'GET') {
     const id = decodeURIComponent(url.pathname.slice('/api/last-known/'.length));
+    if (!req.srvOk(id)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
     const lk = db.getLastKnown(id);
     if (!lk) return json(res, 404, { ok: false, error: 'нет сохранённых данных' });
     return json(res, 200, { ok: true, ts: lk.ts, inventory: lk.inventory });
@@ -609,20 +691,21 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/changes' && req.method === 'GET') {
     const serverId = url.searchParams.get('serverId') || null;
     const limit = Number(url.searchParams.get('limit')) || 100;
-    return json(res, 200, { ok: true, changes: db.getChanges(serverId, limit) });
+    return json(res, 200, { ok: true, changes: db.getChanges(serverId, limit).filter((c) => req.srvOk(c.serverId)) });
   }
 
   // События подключений/обновлений данных (из БД)
   if (url.pathname === '/api/events' && req.method === 'GET') {
     const limit = Math.min(Number(url.searchParams.get('limit')) || 100, 500);
     const serverId = url.searchParams.get('serverId') || null;
-    return json(res, 200, { ok: true, events: db.getEvents(limit, serverId) });
+    return json(res, 200, { ok: true, events: db.getEvents(limit, serverId).filter((ev) => req.srvOk(ev.serverId)) });
   }
 
   // История версий оборудования по серверу (из БД)
   if (url.pathname === '/api/versions' && req.method === 'GET') {
     const serverId = url.searchParams.get('serverId');
     if (!serverId) return json(res, 400, { ok: false, error: 'serverId required' });
+    if (!req.srvOk(serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
     const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 500);
     return json(res, 200, { ok: true, serverId, versions: db.getVersions(serverId, limit) });
   }
@@ -631,7 +714,7 @@ const server = http.createServer(async (req, res) => {
   // статус считается «IPMI главный»: online=ipmi ok; warn=web ✗ при живом
   // ipmi; problem=ipmi ✗ при живом ping; off=ping ✗ (хост не отвечает).
   if (url.pathname === '/api/overview' && req.method === 'GET') {
-    const list = await listServers(false);
+    const list = filterServers(req.user, await listServers(false));
     const servers = [];
     for (const s of list) {
       const st = db.serverStatus(s.id);
@@ -691,7 +774,7 @@ const server = http.createServer(async (req, res) => {
   }
   // Загрузка образа (admin): тело = бинарник, имя в query ?name=
   if (url.pathname === '/api/iso' && req.method === 'POST') {
-    if (req.user.role !== 'admin') return json(res, 403, { ok: false, error: 'права администратора' });
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: 'права администратора' });
     let name = url.searchParams.get('name') || '';
     if (!name) {
       const cd = req.headers['content-disposition'] || '';
@@ -707,7 +790,7 @@ const server = http.createServer(async (req, res) => {
   }
   // Переименование
   if (url.pathname.startsWith('/api/iso/') && req.method === 'PATCH') {
-    if (req.user.role !== 'admin') return json(res, 403, { ok: false, error: 'права администратора' });
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: 'права администратора' });
     const id = decodeURIComponent(url.pathname.slice('/api/iso/'.length));
     const body = await readJson(req, res);
     if (!body || !body.name) return json(res, 400, { ok: false, error: 'name required' });
@@ -717,7 +800,7 @@ const server = http.createServer(async (req, res) => {
   }
   // Удаление
   if (url.pathname.startsWith('/api/iso/') && req.method === 'DELETE') {
-    if (req.user.role !== 'admin') return json(res, 403, { ok: false, error: 'права администратора' });
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: 'права администратора' });
     const id = decodeURIComponent(url.pathname.slice('/api/iso/'.length));
     const ok = await iso.deleteImage(id);
     return json(res, ok ? 200 : 404, { ok });
@@ -789,7 +872,7 @@ const server = http.createServer(async (req, res) => {
     const list = await listServers(false);
     const byId = {}; for (const s of list) byId[s.id] = s.name || s.host;
     const mounts = await storage.getMounts();
-    const out = Object.entries(mounts).map(([serverId, m]) => ({
+    const out = Object.entries(mounts).filter(([serverId]) => req.srvOk(serverId)).map(([serverId, m]) => ({
       serverId, isoId: m.isoId, isoName: m.isoName, ts: m.ts, by: m.by || null,
       serverName: byId[serverId] || serverId,
     }));
@@ -804,10 +887,10 @@ const server = http.createServer(async (req, res) => {
   // Восстановить монтирования после рестарта: по сохранённым записям заново
   // поднимаем редирект через модуль платформы (реально, а не «по конфигу»).
   if (url.pathname === '/api/mounts/recover' && req.method === 'POST') {
-    if (req.user.role !== 'admin') return json(res, 403, { ok: false, error: 'права администратора' });
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: 'права администратора' });
     const mounts = await storage.getMounts();
     const results = [];
-    for (const [serverId, m] of Object.entries(mounts)) {
+    for (const [serverId, m] of Object.entries(mounts).filter(([serverId]) => req.srvOk(serverId))) {
       const srv = await getServer(serverId);
       if (!srv) { results.push({ serverId, ok: false, error: 'сервер не найден' }); continue; }
       try { await realMount(srv, m.isoId); results.push({ serverId, ok: true, isoId: m.isoId }); }
@@ -820,7 +903,8 @@ const server = http.createServer(async (req, res) => {
   // После рестарта данные сразу из базы, без «прогрева» кеша.
   if (url.pathname === '/api/ipmi/sensors' && req.method === 'GET') {
     const serverId = new URL(req.url, 'http://x').searchParams.get('serverId');
-    const list = await listServers(false);
+    if (serverId && !req.srvOk(serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
+    const list = filterServers(req.user, await listServers(false));
     if (serverId) {
       const c = db.pollCache(serverId);
       if (c) return json(res, 200, { ok: true, ...c });
@@ -833,7 +917,8 @@ const server = http.createServer(async (req, res) => {
   // SEL-события (журнал IPMI) по серверу — из БД (последний снимок SEL)
   if (url.pathname === '/api/ipmi/sel' && req.method === 'GET') {
     const serverId = new URL(req.url, 'http://x').searchParams.get('serverId');
-    const list = await listServers(false);
+    if (serverId && !req.srvOk(serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
+    const list = filterServers(req.user, await listServers(false));
     // Модель сервера (для поиска ошибок) — из БД: инвентарь или FRU.
     const modelOf = (id) => {
       try {
@@ -874,6 +959,7 @@ const server = http.createServer(async (req, res) => {
     const body = await readJson(req, res);
     if (!body) return;
     const read = (body.read === 0 || body.read === false) ? 0 : 1;
+    if (body.serverId && !req.srvOk(body.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
     let changed = 0;
     if (body.all) changed = db.markAllSelRead(body.serverId || null, read);
     else if (body.serverId && body.id != null && body.ts != null) changed = db.markSelRead(body.serverId, String(body.id), String(body.ts), read);
@@ -887,7 +973,8 @@ const server = http.createServer(async (req, res) => {
   // Питание/здоровье (chassis) — из БД
   if (url.pathname === '/api/ipmi/chassis' && req.method === 'GET') {
     const serverId = new URL(req.url, 'http://x').searchParams.get('serverId');
-    const list = await listServers(false);
+    if (serverId && !req.srvOk(serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
+    const list = filterServers(req.user, await listServers(false));
     if (serverId) {
       const c = db.pollCache(serverId);
       if (c) return json(res, 200, { ok: true, power: c.power, faults: c.faults, ts: c.ts });
@@ -901,9 +988,10 @@ const server = http.createServer(async (req, res) => {
   // on|off|cycle|reset|soft. Команда уходит живому BMC; затем читаем
   // актуальный power status и пишем событие в журнал сервера.
   if (url.pathname === '/api/ipmi/power' && req.method === 'POST') {
-    if (req.user.role !== 'admin') return json(res, 403, { ok: false, error: 'права администратора' });
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: 'права администратора' });
     const body = await readJson(req, res);
     if (!body || !body.serverId) return json(res, 400, { ok: false, error: 'serverId обязателен' });
+    if (!req.srvOk(body.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
     const ACT = { on: 'Включить', off: 'Выключить (принудительно)', cycle: 'Цикл питания', reset: 'Перезагрузить (Reset)', soft: 'Выключить (штатно, ACPI)' };
     const action = String(body.action || '');
     if (!ACT[action]) return json(res, 400, { ok: false, error: 'неизвестное действие' });
@@ -919,11 +1007,42 @@ const server = http.createServer(async (req, res) => {
       return json(res, 200, { ok: false, error: String(e.message || e) });
     }
   }
+  // Сброс контроллера BMC (mc reset cold) — перезагрузка самого BMC.
+  if (url.pathname === '/api/ipmi/bmc-reset' && req.method === 'POST') {
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: 'права администратора' });
+    const body = await readJson(req, res);
+    if (!body || !body.serverId) return json(res, 400, { ok: false, error: 'serverId обязателен' });
+    if (!req.srvOk(body.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
+    const mode = body.mode === 'warm' ? 'warm' : 'cold';
+    const srv = await getServer(body.serverId);
+    if (!srv) return json(res, 404, { ok: false, error: 'server не найден' });
+    const creds = { host: srv.host, username: srv.username, password: srv.password || '' };
+    try {
+      const r = await ipmi.mcReset(creds, mode);
+      if (!r.sent) return json(res, 200, { ok: false, error: 'BMC не подтвердил сброс: ' + (r.raw || 'нет ответа') });
+      db.addEvent(body.serverId, 'warn', `BMC: сброс контроллера (${mode}) · ${req.user?.login || '?'}`);
+      return json(res, 200, { ok: true, mode, sent: true });
+    } catch (e) {
+      return json(res, 200, { ok: false, error: String(e.message || e) });
+    }
+  }
+  // Жив ли BMC (для контроля возврата после mc reset).
+  if (url.pathname === '/api/ipmi/bmc-status' && req.method === 'GET') {
+    const serverId = new URL(req.url, 'http://x').searchParams.get('serverId');
+    if (!serverId) return json(res, 400, { ok: false, error: 'serverId обязателен' });
+    if (!req.srvOk(serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
+    const srv = await getServer(serverId);
+    if (!srv) return json(res, 404, { ok: false, error: 'server не найден' });
+    const creds = { host: srv.host, username: srv.username, password: srv.password || '' };
+    const alive = await ipmi.mcAlive(creds);
+    return json(res, 200, { ok: true, alive });
+  }
   // Сетевые настройки BMC (lan print + mc info) — из БД, последний опрос.
   // MAC — часть данных (4a): в БД, в карточке, поиск по нему.
   if (url.pathname === '/api/ipmi/network' && req.method === 'GET') {
     const serverId = new URL(req.url, 'http://x').searchParams.get('serverId');
-    const list = await listServers(false);
+    if (serverId && !req.srvOk(serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
+    const list = filterServers(req.user, await listServers(false));
     if (serverId) {
       const c = db.pollCache(serverId);
       if (c) return json(res, 200, { ok: true, net: c.net || {}, ts: c.ts, up: c.up });
@@ -935,6 +1054,7 @@ const server = http.createServer(async (req, res) => {
   }
   if (url.pathname === '/api/ipmi/metrics' && req.method === 'GET') {
     const serverId = new URL(req.url, 'http://x').searchParams.get('serverId');
+    if (serverId && !req.srvOk(serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
     const windowSec = Math.min(Number(new URL(req.url, 'http://x').searchParams.get('window')) || 86400, 30 * 86400);
     const build = (sid) => {
       const ping = db.series(sid, 'ping', windowSec);
@@ -950,15 +1070,16 @@ const server = http.createServer(async (req, res) => {
     };
     if (serverId) return json(res, 200, { ok: true, ...build(serverId) });
     const out = {};
-    const sids = Object.keys(db.lastValues());
+    const sids = Object.keys(db.lastValues()).filter((sid) => req.srvOk(sid));
     for (const sid of sids) out[sid] = build(sid);
     return json(res, 200, { ok: true, series: out });
   }
   // Примонтировать (admin): {serverId, isoId}
   if (url.pathname === '/api/mounts' && req.method === 'PUT') {
-    if (req.user.role !== 'admin') return json(res, 403, { ok: false, error: 'права администратора' });
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: 'права администратора' });
     const body = await readJson(req, res);
     if (!body || !body.serverId || !body.isoId) return json(res, 400, { ok: false, error: 'serverId и isoId обязательны' });
+    if (!req.srvOk(body.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
     const list = await listServers(false);
     const srv = list.find((s) => s.id === body.serverId);
     if (!srv) return json(res, 404, { ok: false, error: 'server не найден' });
@@ -972,8 +1093,9 @@ const server = http.createServer(async (req, res) => {
   }
   // Отмонтировать (admin)
   if (url.pathname.startsWith('/api/mounts/') && req.method === 'DELETE') {
-    if (req.user.role !== 'admin') return json(res, 403, { ok: false, error: 'права администратора' });
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: 'права администратора' });
     const serverId = decodeURIComponent(url.pathname.slice('/api/mounts/'.length));
+    if (!req.srvOk(serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
     const m = await storage.getMount(serverId);
     if (m) {
       const list = await listServers(false);
@@ -991,6 +1113,7 @@ const server = http.createServer(async (req, res) => {
     let cfg;
     try { cfg = body.serverId ? await getServer(body.serverId) : body; } catch { return json(res, 400, { ok: false, error: 'local read failed' }); }
     if (!cfg) return json(res, 400, { ok: false, error: 'server not found' });
+    if (body.serverId && !req.srvOk(body.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
     try {
       const d = await discover(cfg);
       return json(res, 200, { ok: true, discover: d });
@@ -1006,11 +1129,15 @@ const server = http.createServer(async (req, res) => {
     const token = h.startsWith('Bearer ') ? h.slice(7) : (req.headers['x-session'] || null);
     if (!token) return null;
     const uid = authSessions.get(token);
-    if (!uid) return null;
-    try {
-      const u = (await listUsers()).find((x) => x.id === uid);
-      return u && u.enabled ? u : null;
-    } catch { return null; }
+    if (uid) {
+      try {
+        const u = (await listUsers()).find((x) => x.id === uid);
+        return u && u.enabled ? u : null;
+      } catch { return null; }
+    }
+    // Не сессия браузера — пробуем API-токен (ic_..., см. tokens-store.js):
+    // принципал {type:'token', level, servers} вместо пользователя.
+    try { return await verifyToken(token, req.socket && req.socket.remoteAddress); } catch { return null; }
   }
 
   if (url.pathname === '/api/login' && req.method === 'POST') {
@@ -1052,7 +1179,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/api/users' && req.method === 'POST') {
-    if (req.user.role !== 'admin') return json(res, 403, { ok: false, error: 'требуются права администратора' });
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: 'требуются права администратора' });
     const body = await readJson(req, res);
     if (!body) return;
     try { return json(res, 200, { ok: true, user: await saveUser(body) }); }
@@ -1060,7 +1187,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname.startsWith('/api/users/') && req.method === 'PUT') {
-    if (req.user.role !== 'admin') return json(res, 403, { ok: false, error: 'требуются права администратора' });
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: 'требуются права администратора' });
     const id = decodeURIComponent(url.pathname.slice('/api/users/'.length));
     const body = await readJson(req, res);
     if (!body) return;
@@ -1072,7 +1199,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname.startsWith('/api/users/') && req.method === 'DELETE') {
-    if (req.user.role !== 'admin') return json(res, 403, { ok: false, error: 'требуются права администратора' });
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: 'требуются права администратора' });
     const id = decodeURIComponent(url.pathname.slice('/api/users/'.length));
     try {
       const r = await deleteUser(id, req.user.id);
@@ -1080,8 +1207,61 @@ const server = http.createServer(async (req, res) => {
     } catch (e) { return json(res, 500, { ok: false, error: String(e.message || e) }); }
   }
 
+  // --- API-токены (вкладка «Пользователи → API») -----------------------------
+  // Машинный доступ к /api/* по Bearer ic_... без логина/пароля: уровень
+  // ro/rw/all, привязка к серверам, срок, отзыв, ротация. Секрет показывается
+  // один раз при создании/ротации (в хранилище — только sha256-хэш).
+  if (url.pathname === '/api/tokens' || url.pathname.startsWith('/api/tokens/')) {
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: 'требуются права администратора' });
+  }
+  if (url.pathname === '/api/tokens' && req.method === 'GET') {
+    try { return json(res, 200, { ok: true, tokens: await listTokens(), levels: LEVELS }); }
+    catch (e) { return json(res, 500, { ok: false, error: String(e.message || e) }); }
+  }
+  if (url.pathname === '/api/tokens' && req.method === 'POST') {
+    const body = await readJson(req, res);
+    if (!body) return;
+    try {
+      const r = await createToken({ name: body.name, level: body.level, servers: body.servers, expiresInDays: body.expiresInDays, createdBy: req.user.login });
+      db.addEvent(null, 'info', `API-токен создан · ${r.token.name} · ${r.token.level}${r.token.servers.length ? ' · серверов: ' + r.token.servers.length : ' · весь парк'} · ${req.user.login}`);
+      return json(res, 200, { ok: true, token: r.token, secret: r.secret });
+    } catch (e) { return json(res, 400, { ok: false, error: String(e.message || e) }); }
+  }
+  if (url.pathname.startsWith('/api/tokens/') && req.method === 'PUT') {
+    const id = decodeURIComponent(url.pathname.slice('/api/tokens/'.length));
+    const body = await readJson(req, res);
+    if (!body) return;
+    try {
+      const r = await updateToken(id, body);
+      if (!r) return json(res, 404, { ok: false, error: 'токен не найден' });
+      if (body.rotate) db.addEvent(null, 'info', `API-токен ротирован · ${r.token.name} · ${req.user.login}`);
+      return json(res, 200, { ok: true, token: r.token, secret: r.secret || null });
+    } catch (e) { return json(res, 400, { ok: false, error: String(e.message || e) }); }
+  }
+  if (url.pathname.startsWith('/api/tokens/') && req.method === 'DELETE') {
+    const id = decodeURIComponent(url.pathname.slice('/api/tokens/'.length));
+    try {
+      const ok = await deleteToken(id);
+      if (ok) db.addEvent(null, 'info', `API-токен удалён · ${req.user.login}`);
+      return json(res, ok ? 200 : 404, { ok });
+    } catch (e) { return json(res, 500, { ok: false, error: String(e.message || e) }); }
+  }
+
+  // Наблюдаемость «универсальной консоли»: все живые сессии ядра (admin).
+  if (url.pathname === '/api/sessions' && req.method === 'GET') {
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: 'требуются права администратора' });
+    const list = [...sessions.values()].map((s) => ({
+      token: s.token, serverId: s.serverId || null, name: s.name, host: s.host,
+      state: s.state, width: s.width, height: s.height, engine: s.engine || null,
+      clients: s.clients ? s.clients.size : 0, apiToken: s.apiToken || null,
+      hidLayout: s.hidLayout || null, lastApiAt: s.lastApiAt || null, lastFrameAt: s.lastFrameAt || null,
+      status: (s.status || []).slice(-4),
+    }));
+    return json(res, 200, { ok: true, sessions: list });
+  }
+
   if (url.pathname === '/api/servers' && req.method === 'GET') {
-    try { return json(res, 200, { servers: await listServers(false) }); }
+    try { return json(res, 200, { servers: filterServers(req.user, await listServers(false)) }); }
     catch (e) { return json(res, 500, { ok: false, error: String(e.message || e) }); }
   }
 
@@ -1115,6 +1295,7 @@ const server = http.createServer(async (req, res) => {
     let cfg = null;
     try { cfg = body.serverId ? await getServer(body.serverId) : body; } catch {}
     if (!cfg || !cfg.host) return json(res, 400, { ok: false, error: 'host required' });
+    if (body.serverId && !req.srvOk(body.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
     res.writeHead(200, { 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache', 'X-Accel-Buffering': 'no' });
     const send = (o) => { try { res.write(JSON.stringify(o) + '\n'); } catch {} };
     const t0 = Date.now();
@@ -1165,7 +1346,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname === '/api/servers' && req.method === 'POST') {
-    if (req.user.role !== "admin") return json(res, 403, { ok: false, error: "требуются права администратора" });
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: "требуются права администратора" });
     const body = await readJson(req, res);
     if (!body) return;
     try {
@@ -1180,7 +1361,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname.startsWith('/api/servers/') && req.method === 'PUT') {
-    if (req.user.role !== "admin") return json(res, 403, { ok: false, error: "требуются права администратора" });
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: "требуются права администратора" });
     const id = decodeURIComponent(url.pathname.slice('/api/servers/'.length));
     const body = await readJson(req, res);
     if (!body) return;
@@ -1192,7 +1373,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (url.pathname.startsWith('/api/servers/') && req.method === 'DELETE') {
-    if (req.user.role !== "admin") return json(res, 403, { ok: false, error: "требуются права администратора" });
+    if (!isAdminPrincipal(req.user)) return json(res, 403, { ok: false, error: "требуются права администратора" });
     const id = decodeURIComponent(url.pathname.slice('/api/servers/'.length));
     try {
       const ok = await deleteServer(id);
@@ -1407,9 +1588,29 @@ pollSensors();
 // Ретеншн истории (п.5.5): чистка > 30 дней каждые 6 часов
 setInterval(() => { try { db.prune(30); } catch {} }, 6 * 3600 * 1000);
 
+// KVM-сессии, поднятые API-токенами: авто-закрытие по простою. Агент мог
+// упасть без /api/disconnect — узел не должен оставаться «забитым» навсегда
+// (одна консоль на BMC). Браузерные сессии (есть WS-клиенты) не трогаем.
+// Простой = нет запросов keys/snapshot/session/disconnect. TTL: env
+// IRMC_API_KVM_TTL_MIN (минут, по умолчанию 15).
+const API_KVM_TTL_MS = (Number(process.env.IRMC_API_KVM_TTL_MIN) || 15) * 60000;
+setInterval(() => {
+  for (const s of [...sessions.values()]) {
+    if (!s.apiToken || s.manualClose) continue;
+    if (s.clients && s.clients.size) continue;
+    if (Date.now() - (s.lastApiAt || s.startedAt) > API_KVM_TTL_MS) {
+      try { db.addEvent(s.serverId || null, 'info', `API-сессия консоли закрыта по простою (${Math.round(API_KVM_TTL_MS / 60000)} мин)`); } catch {}
+      s.manualClose = true;
+      closeSession(s);
+    }
+  }
+}, 60000);
+
 
 // Graceful shutdown (слой A): при остановке закрываем все консольные
 // сессии к iRMC (ClientDisconnect 0xd8), чтобы не оставлять висящие сессии.
+// Даём 1.5 с на отправку 0xd8 (сокетные записи в очереди) — systemd бьёт
+// SIGKILL по TimeoutStopSec, а без этих пакетов на BMC копятся призраки.
 let shuttingDown = false;
 function shutdownAllSessions() {
   if (shuttingDown) return;
@@ -1419,6 +1620,12 @@ function shutdownAllSessions() {
   }
   try { wss.close(); } catch { }
 }
-process.on('SIGINT', () => { shutdownAllSessions(); process.exit(0); });
-process.on('SIGTERM', () => { shutdownAllSessions(); process.exit(0); });
+function bye() {
+  const had = sessions.size;
+  shutdownAllSessions();
+  if (!had) process.exit(0);
+  setTimeout(() => process.exit(0), 1500);
+}
+process.on('SIGINT', bye);
+process.on('SIGTERM', bye);
 process.on('beforeExit', shutdownAllSessions);

@@ -87,4 +87,22 @@ echo "Starting iRMC Viewer bridge on ${PORT} (Ctrl-C to stop)."
 echo "Log: ${LOG_FILE} (live tail: tail -f ${LOG_DIR}/server.log)"
 
 # tee: keep output visible in the terminal AND append to the file.
-node server/index.js 2>&1 | tee -a "$LOG_FILE"
+# Node lives in a background pipeline so the shell can FORWARD SIGTERM/SIGINT
+# to it: systemd talks to start.sh (MainPID=bash) only; without forwarding
+# node gets SIGKILL after TimeoutStopSec and never sends ClientDisconnect
+# (0xd8) to iRMC — ghost KVM sessions pile up on the BMC across restarts.
+node server/index.js 2>&1 | tee -a "$LOG_FILE" &
+PIPE_PIDS="$(jobs -p)"
+GOT_SIGNAL=0
+fwd_signal() { kill -TERM $PIPE_PIDS 2>/dev/null || true; GOT_SIGNAL=1; }
+trap fwd_signal TERM INT
+wait $PIPE_PIDS 2>/dev/null || true
+# After a forwarded signal, stay alive until children really finish:
+# systemd (KillMode=control-group) gives TimeoutStopSec, but if we exit
+# first nothing bad happens — node has its own TERM handler and grace.
+if [ "$GOT_SIGNAL" = 1 ]; then
+  for _ in $(seq 1 50); do
+    pgrep -P $$ >/dev/null 2>&1 || break
+    sleep 0.2
+  done
+fi

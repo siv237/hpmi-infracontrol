@@ -148,6 +148,37 @@ export async function powerAction(opts, action) {
   }
 }
 
+// Сброс контроллера BMC (`mc reset cold|warm`) — перезагрузка самого BMC,
+// не хоста. Команда асинхронная: BMC отваливается на 1-3 минуты.
+export async function mcReset(opts, mode = 'cold') {
+  const { host, username, password } = opts;
+  const base = ['-I', 'lanplus', '-H', host, '-U', username, '-P', password || ''];
+  const env = { ...process.env, IPMITOOL_PASS: password || '' };
+  try {
+    const r = await exec('ipmitool', [...base, 'mc', 'reset', mode], { env, timeout: 20000, maxBuffer: 32 * 1024 });
+    const out = String(r.stdout || '');
+    return { sent: /Sent .*reset command/i.test(out) || /sent/i.test(out), raw: out.trim().slice(0, 120) };
+  } catch (e) {
+    const stderr = String((e && e.stderr) || '').slice(0, 200);
+    const killed = (e && (e.killed || e.signal)) || /timed? ?out/i.test(stderr);
+    throw new Error(killed ? 'timeout' : (stderr || 'ipmitool failed'));
+  }
+}
+
+// Жив ли BMC: быстрый `mc info` (короткий таймаут). Для контроля возврата
+// после mc reset. true — BMC отвечает, false — недоступен/не поднялся.
+export async function mcAlive(opts) {
+  const { host, username, password } = opts;
+  const base = ['-I', 'lanplus', '-H', host, '-U', username, '-P', password || ''];
+  const env = { ...process.env, IPMITOOL_PASS: password || '' };
+  try {
+    const r = await exec('ipmitool', [...base, 'mc', 'info'], { env, timeout: 8000, maxBuffer: 32 * 1024 });
+    return /IPMI Version|Device Support/i.test(String(r.stdout || ''));
+  } catch {
+    return false;
+  }
+}
+
 // Разбор `sdr elist`: строки "name | id | status | reading | value+units".
 function parseElist(out) {
   const rows = [];

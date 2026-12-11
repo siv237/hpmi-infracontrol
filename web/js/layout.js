@@ -16,7 +16,10 @@ function showPage(id){
   document.querySelector('.search').style.display=(id==='servers')?'':'none';
   document.querySelectorAll('.nav-item').forEach(n=>n.classList.toggle('active',n.getAttribute('data-id')===id));
   try{ localStorage.setItem('ui.page',id); }catch{}
-  if(id==='users')loadUsers();
+  if(id==='users'){
+    loadUsers(); loadTokens();
+    try{ const t=localStorage.getItem('ui.utab'); if(t==='api') switchUserTab('api'); }catch{}
+  }
   if(id==='iso')loadIso();
   if(id==='overview')startOverview();
   if(id==='logs')loadLogs();

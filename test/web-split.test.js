@@ -12,7 +12,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const web = join(ROOT, 'web');
 
 const CSS_FILES = ['base.css','components.css','dashboard.css','servers.css','console.css','events.css','logs.css','ui.css'];
-const JS_FILES = ['core.js','events.js','tree.js','detail.js','ipmi.js','network.js','inventory.js','tabs.js','iso.js','users.js','groups.js','tree-controls.js','console.js','layout.js','overview.js','logs.js','templates.js','auth.js','init.js'];
+const JS_FILES = ['core.js','events.js','tree.js','detail.js','ipmi.js','network.js','inventory.js','tabs.js','iso.js','users.js','tokens.js','groups.js','tree-controls.js','console.js','layout.js','overview.js','logs.js','templates.js','auth.js','init.js'];
 
 const idx = readFileSync(join(web, 'index.html'), 'utf8');
 const html = idx.slice(idx.indexOf('<body>'), idx.indexOf('</body>') + '</body>'.length);
@@ -79,6 +79,8 @@ const EXPECTED_FUNCTIONS = [
   'loadIso','isoDelete','isoRename','isoUpload','fmtMB','loadMounts','renderMount','unmountISO','openMountPicker','fmtDur','fmtB','startStorageMetrics','stopStorageMetrics','renderStorage',
   // users
   'loadUsers','renderUserBox','renderUsers','openUserDlg','delUser','applyPerms','renderProfile',
+  // tokens (API-токены, вкладка «Пользователи → API»)
+  'switchUserTab','loadTokens','renderTokens','fillTokenServers','openTokenDlg','rotateToken','delToken','showTokenOnce','tkFmtDate','tkFmtShort',
   // tree-controls
   'openDlg','dlgCheckHtml',
   // console

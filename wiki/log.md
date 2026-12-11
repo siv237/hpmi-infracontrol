@@ -1697,3 +1697,26 @@ login()+createConsole() внутри модуля).
   (unknown comp → raw :599; 16bpp PIII → raw :628; фильтр разрешений :572;
   textFlags/act_bpp/charH не используются).
 - Недоделки ami-soc (графика + мышь) записаны в ROADMAP, п.16.
+
+## [2026-12-11] ingest | API-токены: машинный доступ с правами
+- Новое: server/tokens-store.js (Bearer ic_..., sha256-хэши, срок/отзыв/ротация),
+  server/acl.js (зоны read/manage/admin, привязка токена к машинам),
+  интеграция в server/index.js (authUser, req.srvOk, /api/tokens*, авто-закрытие
+  KVM-сессий агентов по простою IRMC_API_KVM_TTL_MIN=15).
+- UI: вкладка «API» на странице «Пользователи» (web/js/tokens.js, модалки
+  создания/секрета).
+- Тесты: test/tokens-acl.test.js (10 unit); web-split.test.js дополнен
+  (tokens.js в списках). Прогон: новые — все зелёные; 3 падения web-split
+  pre-existing (power.js/novncHost не внесены в списки теста ещё с разреза).
+- Страница: knowledge/api-tokens.md; index.md обновлён.
+
+## [2026-12-11] ingest | Железное правило: одна сессия, обход запрещён
+- Владелец закрепил: InfraControl держит единственную сессию к BMC; никто и
+  никогда не работает в обход (веб/WS/JViewer/отладочные скрипты) — в AGENTS.md
+  и api-tokens.md.
+- Инцидент: прямые отладочные подключения + SIGKILL-рестарты забити KVM-слот
+  тестовой машины; в логах — умножение портал-сессий при реконнекте ami-soc
+  (в backlog).
+- Деплой стал умным: рестарт только при изменении ключа ядра (server/**,
+  package.json, start.sh); фронтенд — без рестарта. Сигналы: KillMode=
+  control-group, trap-форвардинг в start.sh, grace 1.5с в bye() для 0xd8.

@@ -405,6 +405,19 @@ export class IvtpClient {
         // начинает слать видеопоток. В Java-пути не требуется (там [51]/[11]).
         if (this._ws) this.sock?.write(ivtpHdr(IVTP.RESUME, 0));
         break;
+      case 32:
+      case 50: {
+        // KVM SHARING / PRIVILEGE: BMC сообщает, кто держит консоль
+        // (username 64B + IP 65B + index) и наш уровень (status).
+        let who = '';
+        if (body.length >= 129) {
+          const u = body.subarray(0, 64).toString('latin1').replace(/\0.*$/, '').trim();
+          const ip = body.subarray(64, 129).toString('latin1').replace(/\0.*$/, '').trim();
+          who = ` holder=${u}@${ip}`;
+        }
+        this.events.onStatus?.(`kvm-sharing: status=${h.status}${who}`);
+        break;
+      }
       case IVTP.CONF_SERVICE_STATUS: break;   // [37] какие виртуальные носители есть
       case IVTP.MEDIA_LICENSE_STATUS: break;  // [53] статус лицензии медиа
       case IVTP.MOUSE_MEDIA_INFO: break;      // [38] кол-ва инстансов

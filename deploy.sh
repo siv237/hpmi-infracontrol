@@ -249,7 +249,10 @@ EnvironmentFile=$APP_DIR/.env
 ExecStart=$APP_DIR/start.sh
 Restart=on-failure
 RestartSec=5
-KillMode=mixed
+# control-group: SIGTERM уходит ВСЕМ процессам группы (node получает его
+# напрямую и шлёт iRMC ClientDisconnect 0xd8). mixed бил бы TERM только в
+# bash (MainPID), а node — SIGKILL по таймауту: на BMC копились призраки KVM.
+KillMode=control-group
 TimeoutStopSec=20
 
 [Install]
@@ -325,9 +328,22 @@ NW
   systemctl restart nginx
 fi
 
-# ---------- запуск ----------
-systemctl restart infracontrol.service || true
-sleep 2
+# ---------- запуск: умный перезапуск по ключу ядра ----------
+# Перезапуск нужен ТОЛЬКО если изменилось серверное ядро (server/**,
+# package.json, start.sh). Фронтенд (web/**) отдаётся с диска на каждый
+# запрос — его обновления применяются без рестарта. Это бережёт живые
+# KVM-сессии: рестарт рвёт их, а на iRMC остаются призрачные слоты.
+CORE_KEY=$( { find "$APP_DIR/server" -type f -print0 2>/dev/null | sort -z | xargs -0 md5sum 2>/dev/null; md5sum "$APP_DIR/package.json" "$APP_DIR/start.sh" 2>/dev/null; } | md5sum | cut -d' ' -f1 )
+KEY_FILE="$APP_DIR/.deploy-core-key"
+OLD_KEY="$(cat "$KEY_FILE" 2>/dev/null || true)"
+if [ -n "$OLD_KEY" ] && [ "$CORE_KEY" = "$OLD_KEY" ] && systemctl is-active --quiet infracontrol.service; then
+  echo "[deploy] ядро не менялось — перезапуск НЕ требуется (KVM-сессии сохранены)"
+else
+  echo "[deploy] перезапуск infracontrol (изменилось ядро / сервис не активен)..."
+  systemctl restart infracontrol.service || true
+  sleep 2
+fi
+echo "$CORE_KEY" > "$KEY_FILE"
 echo ""
 echo "[deploy] статус:"
 systemctl --no-pager --full status infracontrol.service | sed -n '1,8p' || true
