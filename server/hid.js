@@ -19,6 +19,34 @@ const LAYOUT_SWITCH = [
   { c: SHIFT_L, d: false }, { c: ALT_L, d: false },
 ];
 
+// Разбор сочетания-переключателя вида «alt+shift», «ctrl+shift», «win+space»:
+// модификаторы (ctrl/shift/alt/win) + опциональная обычная клавиша.
+// Возвращает массив шагов press...release...reverse или null (некорректно).
+const COMBO_MODS = { ctrl: 224, shift: 225, alt: 226, win: 227, super: 227 };
+const COMBO_KEYS = {
+  space: 44, tab: 43, esc: 41, enter: 40, '`': 53,
+  ...Object.fromEntries('abcdefghijklmnopqrstuvwxyz'.split('').map((c, i) => [c, 4 + i])),
+  ...Object.fromEntries('1234567890'.split('').map((c, i) => [c, 30 + i])),
+};
+export function parseCombo(str) {
+  const parts = String(str || '').toLowerCase().split('+').map((s) => s.trim()).filter(Boolean);
+  if (!parts.length || parts.length > 4) return null;
+  const mods = [];
+  let key = null;
+  for (const p of parts) {
+    if (COMBO_MODS[p] !== undefined) { if (!mods.includes(COMBO_MODS[p])) mods.push(COMBO_MODS[p]); continue; }
+    if (key === null && COMBO_KEYS[p] !== undefined) { key = COMBO_KEYS[p]; continue; }
+    return null;
+  }
+  if (!mods.length && key === null) return null;
+  if (key === null && mods.length < 2) return null; // голый модификатор — не переключатель
+  const steps = [];
+  for (const m of mods) steps.push({ c: m, d: true });
+  if (key !== null) steps.push({ c: key, d: true }, { c: key, d: false });
+  for (let i = mods.length - 1; i >= 0; i--) steps.push({ c: mods[i], d: false });
+  return steps;
+}
+
 // Нейтральные клавиши: одинаковы в обеих раскладках — раскладку не меняют.
 const NEUTRAL = { ' ': 44, '\n': 40, '\r': 40, '\t': 43 };
 // US-символы (в ru-режиме дают другое — переключаем в US).
@@ -51,14 +79,16 @@ function charLayout(ch) {
 }
 
 // Текст -> { steps, skipped, layout } (layout — раскладка после набора).
-export function textToHid(text, { startLayout = 'us' } = {}) {
+// switchSteps — сочетание переключения раскладки (parseCombo), по умолчанию Alt+Shift.
+export function textToHid(text, { startLayout = 'us', switchSteps = null } = {}) {
   let layout = startLayout === 'ru' ? 'ru' : 'us';
+  const SWITCH = switchSteps && switchSteps.length ? switchSteps : LAYOUT_SWITCH;
   const steps = [];
   const skipped = [];
   for (const ch of String(text ?? '')) {
     const need = charLayout(ch);
     if (need === undefined) { skipped.push(ch); continue; }
-    if (need && need !== layout) { steps.push(...LAYOUT_SWITCH); layout = need; }
+    if (need && need !== layout) { steps.push(...SWITCH); layout = need; }
     if (NEUTRAL[ch] !== undefined) { steps.push(...pressRelease(NEUTRAL[ch], false)); continue; }
     if (ch === '.') { steps.push(...pressRelease(layout === 'ru' ? 56 : 55, false)); continue; }
     if (ch === ',') { steps.push(...pressRelease(layout === 'ru' ? 56 : 54, layout === 'ru')); continue; }

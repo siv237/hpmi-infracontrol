@@ -26,7 +26,7 @@ import { discover, getSession, inventory, parseInventory, webAuthDiag } from './
 import { probe } from './probe.js';
 import { attachVnc } from './vnc.js';
 import { encodePng, saveScreenshot } from './png.js';
-import { textToHid } from './hid.js';
+import { textToHid, parseCombo } from './hid.js';
 import * as iso from './iso.js';
 
 const PORT = Number(process.env.PORT || 1845);
@@ -509,7 +509,12 @@ const server = http.createServer(async (req, res) => {
     s.lastApiAt = Date.now();
     const text = String(body.text ?? '').slice(0, 2048);
     const start = body.layout === 'ru' ? 'ru' : body.layout === 'us' ? 'us' : (s.hidLayout || 'us');
-    const { steps, skipped, layout } = textToHid(text, { startLayout: start });
+    let switchSteps = null;
+    if (body.switch) {
+      switchSteps = parseCombo(body.switch);
+      if (!switchSteps) return json(res, 400, { ok: false, error: 'некорректное сочетание (примеры: "alt+shift", "ctrl+shift", "win+space")' });
+    }
+    const { steps, skipped, layout } = textToHid(text, { startLayout: start, switchSteps });
     s.hidLayout = layout;
     const delay = Math.max(5, Math.min(200, Number(body.delay) || 25));
     const q = typeSteps(s, steps, delay);

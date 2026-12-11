@@ -12,7 +12,7 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const web = join(ROOT, 'web');
 
 const CSS_FILES = ['base.css','components.css','dashboard.css','servers.css','console.css','events.css','logs.css','ui.css'];
-const JS_FILES = ['core.js','events.js','tree.js','detail.js','ipmi.js','network.js','inventory.js','tabs.js','iso.js','users.js','tokens.js','groups.js','tree-controls.js','console.js','layout.js','overview.js','logs.js','templates.js','auth.js','init.js'];
+const JS_FILES = ['core.js','events.js','tree.js','detail.js','ipmi.js','network.js','power.js','inventory.js','tabs.js','iso.js','users.js','tokens.js','groups.js','tree-controls.js','console.js','console-paste.js','layout.js','overview.js','logs.js','templates.js','auth.js','init.js'];
 
 const idx = readFileSync(join(web, 'index.html'), 'utf8');
 const html = idx.slice(idx.indexOf('<body>'), idx.indexOf('</body>') + '</body>'.length);
@@ -67,6 +67,8 @@ const EXPECTED_FUNCTIONS = [
   'select','hideDetail','showDetail','renderDetail','renderKpiNet','loadActiveTab','trustKeys','valFrom','renderSI','renderHWTable','loadHardware','hwSection',
   // ipmi
   'hotCls','resetMetrics','loadSensors','loadMetrics','setMetric','setMetricSub','drawSpark','clearChart','tempChart','fanChart','respChart','avChart',
+  // power (вкладка «Питание», включая сброс BMC)
+  'renderPower','loadPower','sendPower','bmcResetFlow',
   // network
   'netRow','renderNetwork','loadNetwork',
   // inventory
@@ -84,7 +86,9 @@ const EXPECTED_FUNCTIONS = [
   // tree-controls
   'openDlg','dlgCheckHtml',
   // console
-  'showMsg','conOf','curCon','curToken','showConsole','startSnapshotLoop','connectConsole','disconnectConsole','sendKeys','tapKey',
+  'showMsg','conOf','curCon','curToken','novncHost','positionHost','showConsole','startSnapshotLoop','connectConsole','disconnectConsole','sendKeys','tapKey',
+  // console-paste (вставка текста в консоль потоком)
+  'pasteSetUi','pasteProgress','pasteSend',
   // layout
   'setFold','showPage',
   // overview
@@ -141,6 +145,9 @@ test('Нет дублей top-level имён между модулями (общ
   assert.equal(topLevelDecls(readFileSync(join(web, 'js', 'core.js'), 'utf8')).includes('isAdmin'), true, 'isAdmin должен быть объявлен в core.js');
 });
 
+// id, создаваемые в рантайме (не в index.html): контейнер noVNC вешается JS
+const DYNAMIC_IDS = ['novncHost'];
+
 test('Каждый $("id")/document-ид, на который ссылается JS, существует в HTML', () => {
   const ids = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]));
   const refs = new Set();
@@ -148,7 +155,7 @@ test('Каждый $("id")/document-ид, на который ссылается
     const code = readFileSync(join(web, 'js', f), 'utf8');
     for (const m of code.matchAll(/\$\s*\(\s*'([^']+)'\s*\)/g)) refs.add(m[1]);
   }
-  const missing = [...refs].filter(id => !ids.has(id));
+  const missing = [...refs].filter(id => !ids.has(id) && !DYNAMIC_IDS.includes(id));
   assert.deepEqual(missing, [], 'JS ссылается на отсутствующие id в HTML');
 });
 

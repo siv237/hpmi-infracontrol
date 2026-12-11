@@ -79,6 +79,35 @@ test('косая черта: us — физ. 56, ru — физ. 55 (клавиш�
   assert.deepEqual(ru.steps, [{ c: 55, d: true }, { c: 55, d: false }]);
 });
 
+test('parseCombo: базовые сочетания', async () => {
+  const { parseCombo } = await import('../server/hid.js');
+  assert.deepEqual(parseCombo('alt+shift'), [
+    { c: 226, d: true }, { c: 225, d: true }, { c: 225, d: false }, { c: 226, d: false },
+  ]);
+  assert.deepEqual(parseCombo('Ctrl+Shift'), [
+    { c: 224, d: true }, { c: 225, d: true }, { c: 225, d: false }, { c: 224, d: false },
+  ]);
+  assert.deepEqual(parseCombo('win+space'), [
+    { c: 227, d: true }, { c: 44, d: true }, { c: 44, d: false }, { c: 227, d: false },
+  ]);
+  assert.equal(parseCombo('alt'), null);
+  assert.equal(parseCombo('alt+alt2'), null);
+  assert.equal(parseCombo(''), null);
+});
+
+test('switchSteps: кириллица переключается заданным сочетанием', async () => {
+  const { textToHid, parseCombo } = await import('../server/hid.js');
+  const sw = parseCombo('ctrl+shift');
+  const { steps, layout } = textToHid('ы', { startLayout: 'us', switchSteps: sw });
+  assert.equal(layout, 'ru');
+  assert.deepEqual(steps.slice(0, 4), sw);
+  // без switchSteps — прежний Alt+Shift
+  const d = textToHid('ы', { startLayout: 'us' });
+  assert.deepEqual(d.steps.slice(0, 4), [
+    { c: 226, d: true }, { c: 225, d: true }, { c: 225, d: false }, { c: 226, d: false },
+  ]);
+});
+
 test('неподдержанные символы — в skipped', () => {
   const { steps, skipped } = textToHid('€€€');
   assert.equal(steps.length, 0);
