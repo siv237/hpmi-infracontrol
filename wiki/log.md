@@ -1768,3 +1768,31 @@ login()+createConsole() внутри модуля).
 - Железная проверка repro: mc reset cold BMC 598 → connect через ~160 с →
   полный цикл в статусе (blank → claim 0x32 → next-master 2→1→6 → blank:off) →
   реальный кадр. BUG-009 закрыт фиксом.
+
+## [2026-12-11] ingest | Разведка XCC/IMM3 (573/578): REST + KVM APCP-over-WS
+- 573/578 — не Fujitsu: BMC Lenovo XCC/IMM3 (AngularJS `IMM3-Main`, x3550 M5).
+- IP 573 верный (с ноды: BMC сам рапортует свой адрес, MAC в UUID совпадает).
+- Парк-пароль не принимался (машина под LXCA managed auth); учётка от LXCA — 200 OK.
+- REST: `POST /api/login`→Bearer + `X-XSRF-TOKEN`; питание `imm_status_power`,
+  `poweraction`; KVM-креды `POST rp_cred {Preempt,PreemptTimeout}`→одноразовые.
+- KVM: `wss://bmc:3900` APCP (SDK Pilot4 rpviewer.js), тот же фрейминг, что
+  `ibm-imm`. Модуль `platforms/xcc/` не написан. Создана knowledge/xcc-imm3.md.
+
+## [2026-12-11] query | XCC KVM: WS+login работают, видео — ищем старт
+- Репликой на живом 573: wss:3900 lws-dvc-protocol + APCP setup + login 258
+  (временные rp_cred) → сессия стоит (0x8305 ok, 0x8430/0x8410/0x8100 летят).
+- Видео нет: пустые 0x8400/0x8401/0x8402/0x8205/0x8413/0x8415 игнор; второй WS
+  с теми же кредами — отказ (0x8305 res=03). Протокол в knowledge/xcc-imm3.md.
+
+## [2026-12-11] ingest | XCC KVM: видеопоток получен (пробы 10+)
+
+- Вскрыта обфускация rphandlers.js (eval пула) → точная последовательность запуска видео.
+- VideoChannelAuthRequest (0x01) + VideoEnable с payload [01][01] → поток PILOT4/RVAS по второму WS (deadbeef-фрейминг, типы 0x84/0x8B).
+- RVAS-декодер SDK (rledecoder.js) работает в Node, распознал поток 573: 1024x768. Ждёт video ack (0x0600) для полного кадра.
+- Протокол: wiki/knowledge/xcc-imm3.md (раздел «Пробы 10+»).
+
+## [2026-12-11] query | XCC KVM: первый реальный кадр 573
+
+- Video ack (BEEF 0x0000, packCount) снял троттлинг BMC.
+- Харнес decode-rvas.mjs (decompressdvc+rledecoder, resolution-рукопожатие, videodata=Uint32Array XRGB) вывел настоящий кадр: текстовая консоль узла (login-промпт).
+- Протокол KVM XCC разобран полностью; далее модуль platforms/xcc.
