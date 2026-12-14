@@ -8,7 +8,7 @@
 // на /api/login; сессии в server/index.js.
 
 import crypto from 'node:crypto';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename, copyFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -63,13 +63,27 @@ function mask(u) {
   return { id: u.id, login: u.login, name: u.name, role: u.role, enabled: !!u.enabled, hasPassword: !!u.pass, createdAt: u.createdAt };
 }
 
+// null — только когда файла действительно нет (первый запуск). Битый файл
+// НЕ считается отсутствующим: иначе ensureDb молча пересеивает учётки и
+// пользовательские пароли теряются (инцидент 14.12.2026).
 async function readDb() {
-  try { return JSON.parse(await readFile(USERS_FILE, 'utf8')); } catch { return null; }
+  let raw;
+  try { raw = await readFile(USERS_FILE, 'utf8'); }
+  catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+  try { return JSON.parse(raw); } catch (e) {
+    const bak = USERS_FILE + '.corrupt-' + new Date().toISOString().replace(/[:.]/g, '-');
+    try { await copyFile(USERS_FILE, bak); } catch {}
+    throw new Error(`users.json повреждён (копия: ${bak}); пересев учёток заблокирован`);
+  }
 }
 
+// Атомарная запись: черновик + rename. Убийство процесса посреди записи
+// не может оставить полусрезанный файл.
 async function writeDb(db) {
   await mkdir(DATA_DIR, { recursive: true });
-  await writeFile(USERS_FILE, JSON.stringify(db, null, 2), { mode: 0o600 });
+  const tmp = USERS_FILE + '.tmp';
+  await writeFile(tmp, JSON.stringify(db, null, 2), { mode: 0o600 });
+  await rename(tmp, USERS_FILE);
 }
 
 // При первом запуске — два аккаунта: администратор и пользователь

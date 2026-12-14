@@ -16,7 +16,7 @@
 // отдельный тип принципала в Authorization: Bearer.
 
 import crypto from 'node:crypto';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -54,7 +54,9 @@ async function readDb() {
 }
 async function writeDb(db) {
   await mkdir(DATA_DIR, { recursive: true });
-  await writeFile(TOKENS_FILE, JSON.stringify(db, null, 2), { mode: 0o600 });
+  const tmp = TOKENS_FILE + '.tmp';
+  await writeFile(tmp, JSON.stringify(db, null, 2), { mode: 0o600 });
+  await rename(tmp, TOKENS_FILE);
 }
 
 function cleanServers(v) {

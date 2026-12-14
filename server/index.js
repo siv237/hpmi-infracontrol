@@ -887,6 +887,8 @@ const server = http.createServer(async (req, res) => {
       ? { ...live.cfg, host }
       : await plat.impl.login(conn, SDK);
     if (activeCmdir) { try { activeCmdir.close(); } catch {} activeCmdir = null; }
+    // Реальные учётные данные сервера (не temp-креды KVM) — для direct-режима AVMP.
+    sessionCfg.directUser = user; sessionCfg.directPass = pass;
     const c = plat.impl.createMedia(sessionCfg, { isoPath: iso.isoPath(isoId) }, SDK);
     activeCmdir = c;
     await c.start();
@@ -1054,8 +1056,15 @@ const server = http.createServer(async (req, res) => {
     if (!srv) return json(res, 404, { ok: false, error: 'server не найден' });
     const creds = { host: srv.host, username: srv.username, password: srv.password || '' };
     try {
-      const r = await ipmi.mcReset(creds, mode);
-      if (!r.sent) return json(res, 200, { ok: false, error: 'BMC не подтвердил сброс: ' + (r.raw || 'нет ответа') });
+      // Платформа может иметь собственный сброс BMC (XCC — Redfish, IPMI выключен).
+      let r = null;
+      try {
+        const conn = { host: srv.host, username: srv.username, password: srv.password || '', port: Number(srv.port || 443), secure: srv.secure !== false };
+        const plat = await matchPlatform(conn, SDK);
+        if (plat?.impl && typeof plat.impl.bmcReset === 'function') r = await plat.impl.bmcReset(creds, mode);
+      } catch { /* нет платформенного сброса — fallback на IPMI */ }
+      if (!r) r = await ipmi.mcReset(creds, mode);
+      if (!r.sent) return json(res, 200, { ok: false, error: 'BMC не подтвердил сброс: ' + (r.raw || r.status || 'нет ответа') });
       db.addEvent(body.serverId, 'warn', `BMC: сброс контроллера (${mode}) · ${req.user?.login || '?'}`);
       { const ac = actorOf(req.user); db.auditCommand({ serverId: srv.id, serverName: srv.name || srv.host, kind: 'bmc-reset', actor: ac.actor, actorType: ac.actorType, ip: clientIp(req), meta: { mode } }); }
       return json(res, 200, { ok: true, mode, sent: true });
@@ -1123,7 +1132,7 @@ const server = http.createServer(async (req, res) => {
     const img = await iso.openImage(body.isoId);
     if (!img) return json(res, 404, { ok: false, error: 'ISO не найден' });
     const stale = img.stream; try { stale.destroy(); } catch { }
-    const m = await storage.setMount(body.serverId, img.meta, req.user?.login || null);
+    const m = await storage.setMount(body.serverId, { ...img.meta, isoId: body.isoId }, req.user?.login || null);
     const real = await realMount(srv, body.isoId).catch((e) => { console.error('[mount] редирект не удался:', e.message); return false; });
     db.addEvent(body.serverId, 'info', `Примонтирован ISO «${img.meta.name}» к ${srv.name || srv.host}` + (real ? '' : ' (ожидает открытой сессии)'));
     { const ac = actorOf(req.user); db.auditCommand({ serverId: srv.id, serverName: srv.name || srv.host, kind: 'iso', actor: ac.actor, actorType: ac.actorType, ip: clientIp(req), meta: { op: 'mount', iso: img.meta.name } }); }
@@ -1186,7 +1195,9 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/login' && req.method === 'POST') {
     const body = await readJson(req, res);
     if (!body) return;
-    const u = await verifyPasswordByLogin(body.login, body.password || '');
+    let u;
+    try { u = await verifyPasswordByLogin(body.login, body.password || ''); }
+    catch (e) { console.error('[login] users:', e.message); return json(res, 500, { ok: false, error: 'хранилище пользователей недоступно' }); }
     if (!u || !u.enabled) return json(res, 200, { ok: false, error: 'Неверный логин или пароль' });
     const token = randomUUID();
     authSessions.set(token, u.id);
@@ -1594,6 +1605,11 @@ server.on('upgrade', (req, socket, head) => {
 // с пометкой interrupted (реально на BMC консоль могла остаться занятой).
 try { const nInt = db.auditInterrupted(); if (nInt) console.log(`[db] аудит: закрыто незавершённых сессий: ${nInt}`); } catch {}
 const HOST = process.env.HOST || '127.0.0.1';
+// Страховка: одиночная I/O-ошибка (например, недоступен data-файл) не должна
+// вешать весь сервер — пишем в лог и живём дальше.
+process.on('unhandledRejection', (e) => { console.error('[unhandledRejection]', e && e.stack ? e.stack : e); });
+process.on('uncaughtException', (e) => { console.error('[uncaughtException]', e && e.stack ? e.stack : e); });
+
 server.listen(PORT, HOST, () => {
   console.log(`iRMC Viewer bridge running at http://${HOST}:${PORT}`);
   console.log('Left panel: servers. Right: details + Launch console (noVNC).');
@@ -1682,6 +1698,9 @@ let shuttingDown = false;
 function shutdownAllSessions() {
   if (shuttingDown) return;
   shuttingDown = true;
+  // Вирт-медиа раньше консоли: media-сессия опирается на KVM-сессию,
+  // штатный release (0x0220/0xd8) иначе BMC держит диск до ребута (login status 3).
+  if (activeCmdir) { try { activeCmdir.close(); } catch { } activeCmdir = null; }
   for (const sess of [...sessions.values()]) {
     sess.manualClose = true; // не плодить реконнекты при остановке
     try { closeSession(sess); } catch { }
@@ -1689,7 +1708,7 @@ function shutdownAllSessions() {
   try { wss.close(); } catch { }
 }
 function bye() {
-  const had = sessions.size;
+  const had = sessions.size || activeCmdir;
   shutdownAllSessions();
   if (!had) process.exit(0);
   setTimeout(() => process.exit(0), 1500);

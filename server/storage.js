@@ -4,7 +4,7 @@
 // попадает под инвариант «rm -rf data/db/ очищает весь сбор».
 // События/снимки/версии переехали в SQLite (server/db.js, data/db/).
 
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -23,7 +23,9 @@ async function load() {
 
 async function persist() {
   await mkdir(path.dirname(FILE), { recursive: true });
-  await writeFile(FILE, JSON.stringify({ mounts: db.mounts }, null, 2), { mode: 0o600 });
+  const tmp = FILE + '.tmp';
+  await writeFile(tmp, JSON.stringify({ mounts: db.mounts }, null, 2), { mode: 0o600 });
+  await rename(tmp, FILE);
 }
 
 export async function getMounts() {
@@ -36,7 +38,7 @@ export async function getMount(serverId) {
 }
 export async function setMount(serverId, iso, by = null) {
   const d = await load();
-  d.mounts[serverId] = { isoId: iso.id, isoName: iso.name, ts: new Date().toISOString(), by: by || null };
+  d.mounts[serverId] = { isoId: iso.isoId || iso.id, isoName: iso.name, ts: new Date().toISOString(), by: by || null };
   await persist();
   return d.mounts[serverId];
 }

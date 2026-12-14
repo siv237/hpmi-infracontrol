@@ -4,7 +4,7 @@
 // plaintext for listing; the connection details are encrypted.
 
 import crypto from 'node:crypto';
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, rename, copyFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getKey, encrypt, decrypt } from './crypto-box.js';
@@ -13,16 +13,23 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const DB_FILE = path.join(DATA_DIR, 'servers.json');
 
+// [] — только когда файла нет. Битый servers.json — ошибка с копией,
+// а не «пустой парк» (иначе следующая запись потеряет все креды).
 async function readDb() {
-  try {
-    return JSON.parse(await readFile(DB_FILE, 'utf8'));
-  } catch {
-    return [];
+  let raw;
+  try { raw = await readFile(DB_FILE, 'utf8'); }
+  catch (e) { if (e.code === 'ENOENT') return []; throw e; }
+  try { return JSON.parse(raw); } catch (e) {
+    const bak = DB_FILE + '.corrupt-' + new Date().toISOString().replace(/[:.]/g, '-');
+    try { await copyFile(DB_FILE, bak); } catch {}
+    throw new Error(`servers.json повреждён (копия: ${bak})`);
   }
 }
 async function writeDb(arr) {
   await mkdir(DATA_DIR, { recursive: true });
-  await writeFile(DB_FILE, JSON.stringify(arr, null, 2), { mode: 0o600 });
+  const tmp = DB_FILE + '.tmp';
+  await writeFile(tmp, JSON.stringify(arr, null, 2), { mode: 0o600 });
+  await rename(tmp, DB_FILE);
 }
 
 function mask(entry) {
