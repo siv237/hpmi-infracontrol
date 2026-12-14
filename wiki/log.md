@@ -1796,3 +1796,32 @@ login()+createConsole() внутри модуля).
 - Video ack (BEEF 0x0000, packCount) снял троттлинг BMC.
 - Харнес decode-rvas.mjs (decompressdvc+rledecoder, resolution-рукопожатие, videodata=Uint32Array XRGB) вывел настоящий кадр: текстовая консоль узла (login-промпт).
 - Протокол KVM XCC разобран полностью; далее модуль platforms/xcc.
+
+## [2026-12-13] ingest | Модуль platforms/xcc написан (не задеплоен)
+- `server/platforms/xcc/`: manifest (приоритет 93, сигнатура XCC, caps kvm),
+  probe (matchXcc: IMM3-Main/XClarity Controller), login (/api/login →
+  Bearer+XSRF → rp_cred), console-xcc (primary+video WS, ритуал видео
+  auth 0x01/enable [01][01]/ack 0x0000, реконнект, HID 0x200/0x201,
+  коалесинг+diff-rects), rvas-decoder + vendor (SDK Pilot4, RGB555→0x00RRGGBB),
+  index (контракты ядра).
+- Синтаксис чист, реестр модуль загружает (xcc ЗАГРУЖЕН).
+- Не сделано: живой прогон консоли через InfraControl, питание (XCC
+  REST/IPMI), README/test.js, деплой.
+
+## [2026-12-14] query | XCC: сквозная проверка консоли через InfraControl (деплой)
+- Деплой full. Модуль xcc на проде.
+- Через API (токен rw, connect→session→snapshot→disconnect) на живом 573:
+  connect → live 1024x768; snapshot → реальный кадр (логин-промпт Proxmox);
+  /api/text «x» → символ в промпте (HID 0x200 работает); backspace через
+  /api/keys; disconnect → BMC отпущен.
+- 578: XCC-логин 401 (учётка ADMIN не принимается, LXCA managed auth) —
+  вопрос кредов, модуль даёт явную ошибку.
+- Вирт.CD: сервер пишет «платформа не поддерживает виртуальные носители
+  (нет createMedia)» — media redirect Pilot4 не реализован, в госте /dev/sr*
+  нет. Взят в работу.
+
+## [2026-12-14] ingest | XCC AVMP: ритуал маппинга CD разобран, чтение зависает
+- Реплика KVM+VM (temp-креды): login→SID→NUM_LUN→VDISK_REQUEST — sr0 в госте,
+  первое чтение форвардится; дальше BMC отдаёт Medium Error без запросов.
+- V4-login (0x0104) вешает VM-демон 573 (login status=3 навсегда, preempt=8);
+  снятие — только bmc-reset. Реплика дополнена VDISK_RELEASE/0xd8 при выходе.

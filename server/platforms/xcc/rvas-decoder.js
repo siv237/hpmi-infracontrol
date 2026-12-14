@@ -86,6 +86,8 @@ export function createRvasDecoder() {
   return {
     out,
     setFrameCallback(cb) { onFrame = cb; },
+    // для тестов: имитировать сообщение модели (worker -> UI), как SDK
+    postTestMessage(m) { sandbox.self.postMessage(m); },
     // payload — тело deadbeef/BEEF-фрейма видео-канала (без 8-байтного заголовка)
     feed(payload) {
       try {

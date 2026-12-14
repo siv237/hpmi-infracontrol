@@ -40,6 +40,21 @@ function loginMsg(user, pass, clientRandom) {
   o += 8; p.writeUInt8(0, o); o++; p.writeUInt8(0, o); o++; p.writeInt32BE(clientRandom, o); o += 4; p.writeUInt8(0, o);
   return beef(0x102, p);
 }
+// APCP INVENTORY_REQUEST (0x0201) — SDK шлёт сразу после session response при
+// версии BMC >= 1.04. Копируем побайтно, включая баг SDK (payload на 6 байт
+// короче JSON — хвост обрезают).
+function apcpInventoryMsg(ver = '4.5.0') {
+  const j = '{"client_type": "HTML5","version": "' + ver + '","encryption_type": "none","encryption_version": "0","OS/browser": "Windows7","protocols": { "APCP": {"version": "1.3"},"AVMP": {"version": "1.13"},"AVSP": {"version": "2.40"},"KVMX": {"version": "1.0" }}}}';
+  const jb = Buffer.from(j, 'latin1');
+  const total = jb.length + 14;
+  const b = Buffer.alloc(total);
+  b.write('APCP', 0, 'latin1');
+  b.writeInt32BE(total, 4);
+  b.writeInt32BE(0x0201, 8);
+  b.writeInt32BE(jb.length, 16);
+  jb.copy(b, 20, 0, jb.length - 6);
+  return b;
+}
 function authMsg(crand, arand) {
   const p = Buffer.alloc(8); p.writeInt32BE(crand >>> 0, 0); p.writeInt32BE(arand >>> 0, 4);
   return beef(0x01, p);
@@ -54,6 +69,10 @@ const KEEPALIVE = beef(0x400, Buffer.alloc(8));
 export class XccConsole {
   constructor(opts, events) {
     this.opts = opts || {};
+    // Ядро переиспользует cfg живой сессии для media (реальное условие —
+    // transport:'ws' + kvmToken): XCC живёт на одном rp_cred для KVM и AVMP,
+    // новая выдача rp_cred валидирует консольного пользователя (VM status=3).
+    this.cfg = { ...this.opts, transport: 'ws', kvmToken: this.opts.token || '' };
     this.events = events || {};
     this.fb = { width: 0, height: 0, pix: new Uint32Array(0) };
     this._dec = createRvasDecoder();
@@ -69,7 +88,32 @@ export class XccConsole {
     this._prevPix = null; this._live = false;
     this._emitTimer = null; this._emitFirst = 0;
     this._dbg = process.env.IRMC_DEBUG === '1';
+    this._tempCred = null; this._tempWaiters = [];
   }
+
+  // Вирт-медиа (AVMP) требует temp-креды, привязанные к живой KVM-сессии:
+  // запрос 0x427 на primary → ответ 0x8434 [user32][pass32]. Отдаём их
+  // media-модулю, чтобы не открывать вторую KVM-сессию на BMC.
+  requestTempCreds(timeoutMs = 12000) {
+    if (!this._ws || this._closed || this._ws.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error('xcc: нет живой KVM-сессии для temp-кредов'));
+    }
+    if (this._tempCred) return Promise.resolve(this._tempCred);
+    return new Promise((resolve, reject) => {
+      const w = { resolve };
+      const t = setTimeout(() => {
+        this._tempWaiters = this._tempWaiters.filter((x) => x !== w);
+        reject(new Error('xcc: таймаут temp-кредов (0x8434)'));
+      }, timeoutMs);
+      w.resolve = (c) => { clearTimeout(t); resolve(c); };
+      this._tempWaiters.push(w);
+      try { this._ws.send(beef(0x427, Buffer.alloc(8))); } catch (e) { clearTimeout(t); reject(e); }
+    });
+  }
+
+  // Ядро зовёт при старте/остановке media-редиректа; у XCC состоянием медиа
+  // владеет AVMP-канал — здесь только маркер живого KVM-клиента.
+  mediaRedir() {}
 
   _log(...a) { if (this._dbg) console.log('[xcc]', ...a); }
 
@@ -108,6 +152,10 @@ export class XccConsole {
     if (type === -1) {   // APCP session response
       if (!isVideoSock) {
         this._phase = 1;
+        // версия BMC из session response ([8..9] major, [10..11] minor) — SDK при
+        // >=1.04 шлёт INVENTORY (0x0201) до логина; воспроизводим.
+        if (msg.length >= 20) this._log('session resp len=' + msg.length, msg.subarray(0, 24).toString('hex'));
+        if (process.env.XCC_INVENTORY === '1') { try { this._ws.send(apcpInventoryMsg()); } catch {} }
         this._ws.send(loginMsg(this.opts.kvmUser, this.opts.kvmPass, this._clientRandom));
       } else {
         this._phase = 3;
@@ -131,6 +179,16 @@ export class XccConsole {
       } else {
         this._openVideoSocket();
       }
+      return;
+    }
+    // Temp-креды для вирт-медиа (AVMP): [user32][pass32] NUL-terminated
+    if (type === 0x8434) {
+      const p = msg.slice(8);
+      const u = p.slice(0, 32).toString('latin1').split('\0')[0];
+      const pw = p.slice(32, 64).toString('latin1').split('\0')[0];
+      this._tempCred = { u, pw };
+      this._log('temp creds для media:', u);
+      for (const w of this._tempWaiters.splice(0)) w.resolve(this._tempCred);
       return;
     }
     // Разрешение хоста от primary (0x8201/0x8206: u16 W,H в payload)
@@ -280,9 +338,15 @@ export class XccConsole {
     try { this.releaseAllKeys(); } catch {}
     if (this._timer) clearInterval(this._timer);
     if (this._emitTimer) clearTimeout(this._emitTimer);
+    // Корректное закрытие KVM-сессии (0xd8): без него BMC держит призрак
+    // до таймаута и блокирует слот/медиа следующим клиентам.
+    try { if (this._ws && this._ws.readyState === WebSocket.OPEN) this._ws.send(beef(0xd8, Buffer.alloc(8))); } catch {}
     try { this._vws?.close(); } catch {}
     try { this._ws?.close(); } catch {}
   }
   close() { this.stop(); }
   disconnect() { this.stop(); }
 }
+
+// Переиспользование примитивов Pilot4 в media-канале (AVMP та же транспортная обёртка).
+export { setupMsg, beef, loginMsg as kvmLoginMsg, REQ_SID, apcpInventoryMsg };

@@ -22,12 +22,12 @@ export default {
     web: { ports: [443], secure: [true] },
     ipmi: { port: 623 },
     kvm: { transport: 'pilot4-wss', target: 3900, auth: 'rp_cred (временные креды, POST /api/providers/rp_cred)' },
-    media: { transport: null, service: null },
+    media: { transport: 'avmp-wss', target: 3900, service: 'AVMP (Avocent Virtual Media Protocol), temp-креды из KVM 0x427' },
     login: 'json /api/login -> Bearer + XSRF',
   },
   capabilities: {
     kvm: true,           // wss:3900 primary+video, RVAS-декод — проверено вживую (кадр получен)
-    virtualMedia: [],
+    virtualMedia: ['cd'], // AVMP-канал: map CD + отдача чтений (обкатка на живом госте)
     ipmi: { sensors: false, sel: false, chassis: false, fru: false, lanPrint: false },
     inventory: { web: false, ipmi: false },
   },

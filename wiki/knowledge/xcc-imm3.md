@@ -174,3 +174,37 @@ BLOCKDVC → `decompressdvc.js`. Харнес: `/tmp/kilo/decode-rvas.mjs`,
   модуль `platforms/xcc/` (probe-сигнатура IMM3-Main, login→rp_cred→
   primary+video WS, HID 0x200/0x201, питание REST, декод RVAS по образцу
   decode-rvas.mjs).
+
+## Вирт-медиа AVMP (пробы 12+, 2026-12-14)
+
+Канал: отдельный WS `wss://BMC:3900/` (subprotocol `lws-dvc-protocol`), APCP-session
+с `proto=2 (AVMP)` → AVMP-фреймы: magic `AVMP` + len(i32) + type(u16) + flag(u16).
+Реплика: `/tmp/kilo/xcc-vm1.mjs` (на сервере `/tmp/xcc-vm2.mjs`).
+
+**Рабочий ритуал (подтверждено живьём):**
+1. KVM primary-сессия (wss:3900, proto=3) + login + `0x427` → **temp-креды**
+   (`0x8434`). Без активной KVM-сессии VM-канал данных не отдаёт.
+2. VM-сокет: APCP sessionReq(proto=2) → `0x8100` (version 1.14) → login
+   `0x0100` V1 (user96/pass32/rip8/4×0) → `0x8100` **status=0** → APCP SID-запрос
+   `41504350 00000010 0102 00000000 01` → `0x8102` → `GET_VDISK_INFO 0x0200
+   (flag=0xFFFF)` → `0x8200` (16 дисков; диск0=CD, cap=SET_ENABLE).
+3. `NUM_LUN 0x0240 [0,fd,cd,rd]` (cd=1) → `0x8241`; `VDISK_REQUEST 0x0210
+   flag=diskId`: blockSize=2048, numBlocks, flags=1(RO), TOC 20B (SDK хардкодит
+   lead-out 0x1176E0 — не наш ISO, но совпадает с реальным вьювером).
+4. Маппинг принимается: в госте появляется `/dev/sr0` (размер ISO), BMC шлёт
+   `DEVICE_STATUS 0x8410 status=0(IDLE)` и ПЕРЕДАЁТ первое чтение гостя
+   (`0x8300`, флаг=diskId, payload start/n/blockingFactor).
+
+**Ответ на чтение (по SDK):** `0x0300 flag=diskId`, payload
+`[startBlock+n (END!)][chunk=min(n,bf)]` + данные (chunk·2048 байт).
+
+**Нерешённое (заблокировано):** после первого ответа BMC перестаёт форвардить
+чтения — гостю сразу `Medium Error`, новых `0x8300` нет; `DEVICE_STATUS`
+остаётся IDLE. Перепробовано: start vs start+n в ответе, NUM_LUN, SID, TOC —
+не влияет. V4-login (`0x0104`, минор≥14) отбивается status=3 и **вешает VM-демон
+BMC**: дальше любой login = status 3 (preempt=1 → status 8, сокет закрывается);
+признак не снимается >30 мин, REST-сброса нет (`/api/virtual_media*`, `/rest/*` —
+404; `/api/sessions` — 404). Требуется bmc-reset (или эквивалент) для чистого
+повтора. Гипотезы после развешивания: задержка ответа на чтение (гонка DMA),
+response размером ровно bf·2048, VDISK_RELEASE(0x0220)+KVM-close(0xd8) при
+выходе (добавлены в реплику).
