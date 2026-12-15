@@ -1825,3 +1825,12 @@ login()+createConsole() внутри модуля).
   первое чтение форвардится; дальше BMC отдаёт Medium Error без запросов.
 - V4-login (0x0104) вешает VM-демон 573 (login status=3 навсегда, preempt=8);
   снятие — только bmc-reset. Реплика дополнена VDISK_RELEASE/0xd8 при выходе.
+
+## [2026-12-15] ingest | ami-soc: текстовый режим (ASCII_ATTR_FONT) рендерится
+- Прод: «серый экран» на RX300 S8 — две причины: битый keysymdef.js на
+  сервере (root:root 600, обрезан 14.12 15:45 — залит рабочий, 404 ушёл) и
+  нерендерящийся текстовый режим SP-X (кадры 80x400 дропались охранкой
+  resX<300).
+- Реализован порт AsciiAttr(Font)FrameHndlr/FontTable (JViewer-SOC_S4.jar):
+  cells+шрифт 65536б, палитра 0x1001, VGA16 по умолчанию. Живая проверка:
+  меню загрузчика ALT VPE рендерится. Страница: knowledge/irmc-s4-ivtp.md.

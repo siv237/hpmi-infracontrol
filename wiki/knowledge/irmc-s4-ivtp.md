@@ -243,12 +243,32 @@ Error 31) — «заставить отдать JNLP» нельзя; веб-вх
 - Осталось: портал-сессии (sid веб-логина) не закрываются вовсе —
   `/logout` и `/rpc/WEBSES/logout.asp` sid не инвалидируют; копать в backlog.
 
+## Текстовый режим: ASCII/ASCII_ATTR/ASCII_ATTR_FONT (реализован 2026-12-15)
+
+- SP-X отдаёт **текстовые** кадры, когда у хоста текстовый режим (BIOS/BOOT
+  меню, DOS, single): `videoFlags&2`, `textFlags&4|8(|16)` → типы 0/1/2
+  (`SOCFrameHdr.getFrameType()`). До фикса такие кадры **дропались**
+  охранкой `resX<300` (resX в них — КОЛОНКИ: 80/132) и браузер видел
+  «серый экран» при живом «Подключено».
+- Разбор (`console-ivtp.js`: `_frameType`/`_onTextFrame`/`_renderText`,
+  точный порт `AsciiAttr(Font)FrameHndlr` + `FontTable` из JViewer-SOC_S4.jar):
+  - пиксельная ширина = `resX*8`; `textHeight = resY/charHeight` (charH=8/16);
+  - ASCII_ATTR_FONT (2): cells `[ascii,attr]`×tw·th с офсета 34, затем
+    шрифт 65536б (2048 глифов×32б) — шрифт приходит в каждом кадре;
+  - ASCII_ATTR (1): только cells, шрифт — из прошлого кадра;
+  - глиф: `idx = ascii&0x7F (+128 если ascii&0x80)`, при `attr&8`
+    `+= (textOffset-1)*256`; байт на строку, MSB = левый пиксел;
+  - цвета: `fg=pal[attr&15]`, `bg=pal[attr>>4]`; палитра — пакет
+    `0x1001 TEXT_PALETTE` (256×4, R,G,B,X), до него — стандартная VGA16
+    (как в S2 `irmc-decode.js`); `0x1000 TEXT_ATTR` (16б) — состав
+    неизвестен, логируется в DEBUG.
+- Живая проверка 2026-12-15: RX300 S8 (fw 8.05F, HTML5/WS :9666) — меню
+  загрузчика ALT Virtualization рендерится корректно (текст+инверсия).
+- Курсор в тексте (CursorPos 4099 + мигание) не оверлеится — косметика.
+
 ## Ограничения / TODO
 
 - QLZW-кадры (comp 4/7) не декодируются (на S4-TEST не встречались).
-- Текстовый режим (4096 атрибуты + палитра) пока не рендерится: на S4-TEST
-  поток — пиксельные кадры. Если встретится текст-only BMC — добавить
-  рендер как в irmc-decode.js (isText).
 - Виртуальные носители S4: SCCI/Redfish VirtualMedia (NFS/CIFS, без
   клиента) — см. raw/InfraControl_iRMC_S4_JViewer_Research.md §7.
   Для 8.05F (HTML5) путь — **WS :9999, реализован** (`s4cmdir.js`,

@@ -49,8 +49,27 @@ const IVTP = {
   GET_USER_MACRO: 40, KVM_SHARING: 51, MEDIA_LICENSE_STATUS: 53,
   KVM_DISCONNECT: 54, SET_KBD_LANG: 55, KEEP_ALIVE: 57, // 0x39 — HTML5 keepalive каждые 3с
   // SOC-расширения (SOCIVTPPktHdr): палитра/атрибуты/аппаратный курсор
+  TEXT_ATTR: 4096,      // 0x1000 — атрибуты текстового режима (16б)
+  TEXT_PALETTE: 4097,   // 0x1001 — палитра 256×4 (текст/8bpp)
   XCURSOR: 4098, CURSOR_POS: 4099,
 };
+
+// Типы кадров SOCFrameHdr.getFrameType(): 0=ASCII_ONLY, 1=ASCII_ATTR,
+// 2=ASCII_ATTR_FONT — текстовый режим (resX в колонках, ×8 = пиксели).
+const FT_TEXT = [0, 1, 2];
+
+// Стандартная VGA-палитра (как в S2 irmc-decode.js до реальной SetPalette);
+// индексы 16..255 — серый трафарет (тексту нужны только 0..15).
+const VGA16 = [
+  0x000000, 0x0000AA, 0x00AA00, 0x00AAAA, 0xAA0000, 0xAA00AA, 0xAA5500, 0xAAAAAA,
+  0x555555, 0x5555FF, 0x55FF55, 0x55FFFF, 0xFF5555, 0xFF55FF, 0xFFFF55, 0xFFFFFF,
+];
+function defaultPalette() {
+  const p = new Uint32Array(256);
+  for (let i = 0; i < 16; i++) p[i] = VGA16[i];
+  for (let i = 16; i < 256; i++) { const g = (i * 255) >> 8; p[i] = (g << 16) | (g << 8) | g; }
+  return p;
+}
 
 function ivtpHdr(type, size, status = 0) {
   const b = Buffer.alloc(8);
@@ -156,6 +175,13 @@ export class IvtpClient {
     this._keys = new Set();
     this._mx = 0; this._my = 0; this._mbtn = 0; this._mwheel = 0;
     this._cursor = { mode: 0, pal: [], map: null, pos: null, dirty: false };
+    // Текстовый режим (ASCII/ASCII_ATTR/ASCII_ATTR_FONT): таблица шрифтов
+    // 2048 глифов × 32б (FontTable.FONT_TABLE_SIZE=65536), палитра 256,
+    // последний экран — для перерисовки при приходе палитры.
+    this._font = new Uint8Array(2048 * 32);
+    this._fontH = 16;
+    this._pal = defaultPalette();
+    this._textState = null; // { raw, f, type } — последний текстовый кадр
     // WS-транспорт (HTML5-вьюер iRMC 8.05F): this.sock — shim над WebSocket,
     // совместимый с net/tls (write/destroy), поэтому весь протокол (парсер,
     // кодеки, HID) работает без изменений.
@@ -475,6 +501,30 @@ export class IvtpClient {
       case IVTP.SET_KBD_LANG: break;           // [55]-ответ
       case IVTP.XCURSOR: this._onHWCursor(body); break;      // [4098] форма курсора
       case IVTP.CURSOR_POS: this._onCursorPos(body); break;  // [4099] позиция
+      case IVTP.TEXT_PALETTE: {
+        // [4097] палитра 256×4 (R,G,B,X) — из natивного вьюера (videosocket
+        // case IVTP_COLOR_PALETTE → worker 'palette'). Применяем и просим
+        // BMC прислать кадр заново, чтобы текст перекрасился.
+        if (body.length >= 1024) {
+          for (let i = 0; i < 256; i++) {
+            const o = i * 4;
+            this._pal[i] = ((body[o] & 0xff) << 16) | ((body[o + 1] & 0xff) << 8) | (body[o + 2] & 0xff);
+          }
+        } else if (body.length >= 768) {
+          for (let i = 0; i < 256 && i * 3 + 2 < body.length; i++) {
+            const o = i * 3;
+            this._pal[i] = ((body[o] & 0xff) << 16) | ((body[o + 1] & 0xff) << 8) | (body[o + 2] & 0xff);
+          }
+        }
+        if (DEBUG) console.log('[ivtp] palette ' + body.length + 'b: ' + body.subarray(0, 32).toString('hex'));
+        if (this._textState) this._renderText(); // перекрасить текущий экран
+        break;
+      }
+      case IVTP.TEXT_ATTR:
+        // [4096] атрибуты текстового режима (16б) — состав неизвестен
+        // (нативный worker молча ест); сохраняем для диагностики.
+        if (DEBUG) console.log('[ivtp] text-attr ' + body.length + 'b: ' + body.toString('hex'));
+        break;
       case IVTP.BLANK_SCREEN: {
         // BMC: «нет сигнала с хоста» (JViewer рисует nosignal.jpg). Даём
         // фреймбуфер-заглушку, чтобы клиент видел серый экран (а не 0x0),
@@ -634,7 +684,12 @@ export class IvtpClient {
   _onFrame(raw) {
     if (raw.length < 34) return;
     const f = this._frameHdr(raw);
-    if (DEBUG) console.log(`[ivtp] FRAME comp=${f.compressionType} bytesPP=${f.bytesPP} frameSize=${f.frameSize} ${f.resX}x${f.resY} raw=${raw.length}`);
+    const ftype = this._frameType(f);
+    if (DEBUG) console.log(`[ivtp] FRAME comp=${f.compressionType} bytesPP=${f.bytesPP} frameSize=${f.frameSize} ${f.resX}x${f.resY} type=${ftype} raw=${raw.length}`);
+    // Текстовые кадры: resX — колонки (80/132), поэтому проходят мимо
+    // графики-охранки ниже (иначе «серый экран»: кадры дропались, рисовался
+    // only blank-stub / мусор bytesPP=1).
+    if (FT_TEXT.includes(ftype)) return this._onTextFrame(raw, f, ftype);
     // Мусорные/неполные кадры отбрасываем (как JViewer.onResolutionChange)
     if (f.resX < 300 || f.resX > 1920 || f.resY < 200 || f.resY > 1200) return;
     if (this._blank) {
@@ -682,8 +737,93 @@ export class IvtpClient {
       resY: raw.readInt16LE(11),
       width: raw.readInt16LE(13),
       height: raw.readInt16LE(15),
+      textOffset: raw[21],
       bytesPP: raw[22],
+      videoFlags: raw[23],
+      charHeight: raw[24],
+      textFlags: raw[29],
     };
+  }
+
+  // SOCFrameHdr.getFrameType() — точно по Java: videoFlags BIT0=graphics,
+  // BIT1=text; textFlags BIT2/3/4 выбирают ASCII_ONLY/ASCII_ATTR/_FONT.
+  _frameType(f) {
+    const vf = f.videoFlags, tf = f.textFlags;
+    if (vf & 1) {
+      if ((vf & 8) === 8) return 8;
+      if (f.bytesPP === 1) return 5;
+      if (f.bytesPP === 2) return 6;
+      if (f.bytesPP === 4) return 7;
+      if (f.bytesPP === 5) return 3;
+      if (f.bytesPP === 3) return 9;
+      return -1;
+    } else if (vf & 2) {
+      if (tf & 4) {
+        if (tf & 8) return (tf & 16) ? 2 : 1;
+        return 0;
+      }
+      return -1;
+    }
+    if (vf & 8) return 4;
+    if (vf & 16) return 3;
+    return -1;
+  }
+
+  // ---- текстовый режим (ASCII/ASCII_ATTR/ASCII_ATTR_FONT) ------------------
+  // Точный порт AsciiAttr(Font)FrameHndlr.UpdateCursor + FontTable.getFont:
+  // resX — КОЛОНКИ (×8 = пиксели); charHeight — высота глифа (8/16);
+  // ASCII_ATTR_FONT: cells [ascii,attr]×tw*th с 34, затем шрифт 65536б;
+  // ASCII_ATTR: только cells (шрифт — из прошлого кадра);
+  // ASCII_ONLY: по 1 байту ascii на клетку, атрибуты из таблицы 0x1000
+  //   (у нас её нет — дефолт 0x07 белый/чёрный);
+  // глиф: idx = ascii&0x7F (+128 если ascii&0x80) + (attr&8)?(textOffset-1)*256;
+  //   32б на глиф, по байту на строку, MSB = левый пиксел;
+  //   fg = pal[attr&15], bg = pal[attr>>4].
+  _onTextFrame(raw, f, ftype) {
+    const resX = f.resX * 8;
+    const charH = (f.charHeight >= 1 && f.charHeight <= 32) ? f.charHeight : 16;
+    const tw = resX / 8, th = Math.floor(f.resY / charH);
+    if (tw < 1 || tw > 400 || th < 1 || th > 300 || !resX || !f.resY) return;
+    if (this._blank) { this._blank = false; this.events.onStatus?.('blank:off'); }
+    if (this.fb.resize(resX, f.resY)) this.events.onStatus?.(`text:${tw}x${th}`);
+    const cellsLen = tw * th * 2;
+    if (ftype === 2) {
+      const start = 34 + cellsLen;
+      if (34 + f.frameSize - start >= 65536) {
+        this._font.set(raw.subarray(start, start + 65536));
+        this._fontH = charH;
+      }
+    } else if (ftype === 0 && 34 + tw * th > 34 + f.frameSize) return;
+    if (34 + (ftype === 0 ? tw * th : cellsLen) > raw.length) return;
+    this._textState = { raw, f, type: ftype, tw, th, charH, resX };
+    this._renderText();
+    this.events.onFrame?.(this.fb, null);
+  }
+
+  _renderText() {
+    const t = this._textState; if (!t) return;
+    const { raw, f, type, tw, th, charH, resX } = t;
+    const px = this.fb.pix, pal = this._pal, font = this._font;
+    const toff = f.textOffset;
+    for (let i = 0; i < th; i++) {
+      for (let j = 0; j < tw; j++) {
+        let ascii, attr;
+        if (type === 0) { ascii = raw[34 + i * tw + j]; attr = 0x07; }
+        else { const o = 34 + (i * tw + j) * 2; ascii = raw[o]; attr = raw[o + 1]; }
+        let gi = (ascii & 0x80) ? 128 + (ascii & 0x7F) : ascii;
+        if (attr & 8) gi += (toff - 1) * 256;
+        const gbase = gi * 32;
+        const fg = pal[attr & 15], bg = pal[attr >> 4];
+        for (let k = 0; k < charH; k++) {
+          const bits = (gbase + k < font.length) ? font[gbase + k] : 0;
+          let o = (i * charH + k) * resX + j * 8;
+          px[o] = (bits & 0x80) ? fg : bg; px[o + 1] = (bits & 0x40) ? fg : bg;
+          px[o + 2] = (bits & 0x20) ? fg : bg; px[o + 3] = (bits & 0x10) ? fg : bg;
+          px[o + 4] = (bits & 0x08) ? fg : bg; px[o + 5] = (bits & 0x04) ? fg : bg;
+          px[o + 6] = (bits & 0x02) ? fg : bg; px[o + 7] = (bits & 0x01) ? fg : bg;
+        }
+      }
+    }
   }
 
   // Планарный 32bpp PIII-кадр (comp 8/10): точный порт

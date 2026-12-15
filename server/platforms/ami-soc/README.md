@@ -19,8 +19,13 @@
 | Модель | Прошивка | Что проверено | Дата |
 |--------|----------|---------------|------|
 | iRMC S4 (S4-TEST) | 7.69F | консоль, ввод, цвета, ISO (CDMEDIA) | 2026-09-11 |
+| PRIMERGY RX300 S8 | 8.05F | консоль HTML5/WS, текстовый режим (boot-меню) | 2026-12-15 |
 
 ## Грабли / quirks
+
+- текстовый режим SP-X: кадры ASCII/ASCII_ATTR/ASCII_ATTR_FONT — `resX` в
+  КОЛОНКАХ (×8 = пиксели), не отбрасывать охранкой `resX<300`; рендер в
+  `console-ivtp.js` (`_onTextFrame`), палитра — пакет 0x1001;
 
 - вход: Digest за формой POST /login APPLY=99 → 302 sid; kvmtoken/webcookie из avr.jnlp;
 - KVM и CDMEDIA — HTTP-Connect туннель `CONNECT host:443` + cookie;
