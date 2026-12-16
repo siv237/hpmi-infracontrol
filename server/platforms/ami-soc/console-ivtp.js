@@ -146,7 +146,16 @@ class IvtpFramebuffer {
   }
   resize(w, h) {
     if (w !== this.width || h !== this.height) {
-      this.width = w; this.height = h; this.pix = new Uint32Array(w * h);
+      const old = this.pix, ow = this.width, oh = this.height;
+      this.width = w; this.height = h;
+      this.pix = new Uint32Array(w * h);
+      // Копируем перекрывающуюся область: при ложной/временной смене
+      // разрешения статика не должна «гаснуть» до полного кадра
+      // (симптом: чёрная верхняя половина, затухающая за 10с keyframe).
+      if (old && old.length && ow && oh) {
+        const cw = Math.min(ow, w), ch = Math.min(oh, h);
+        for (let y = 0; y < ch; y++) this.pix.set(old.subarray(y * ow, y * ow + cw), y * w);
+      }
       return true;
     }
     return false;
@@ -166,6 +175,7 @@ export class IvtpClient {
     this.state = 'tunnel';           // tunnel -> hello -> live
     this._frameBuf = Buffer.alloc(0);
     this._fragRemain = 0;
+    this._pendRes = null;           // разрешение, ожидающее подтверждения (дебаунс)
     this._prevComplete = true;    // HTML5/WS: след. 0x19 — начало нового кадра
     this._hdrBuf = null;          // HTML5/WS: 34-б заголовок текущего кадра
     this._seq = 0;
@@ -222,7 +232,10 @@ export class IvtpClient {
     this.sock?.write(Buffer.concat([ivtpHdr(51, 1, 0), Buffer.from([2])]));
     this.sock?.write(ivtpHdr(34, 0));
     this.sock?.write(ivtpHdr(40, 0));
-    this.sock?.write(ivtpHdr(IVTP.GET_FULL_SCREEN, 0));
+    // Полный захват через pause/resume (не [11]): после старта сессии кэш
+    // тайлов BMC холоден — [11] выгружает чёрные статичные области
+    // («съеденные» заголовки/меню). pause/resume перезапускает захват.
+    this.refreshCapture();
   }
 
   async start() {
@@ -450,9 +463,12 @@ export class IvtpClient {
         }
         break;
       case IVTP.GET_ACTIVE_CLIENTS:
-        // BMC спрашивает клиентов -> JViewer отвечает повторным запросом
-        // полного экрана; без отклика BMC рвёт сессию по таймауту.
-        this.sock?.write(ivtpHdr(IVTP.GET_FULL_SCREEN, 0));
+        // HTML5-вьюер на [23] НЕ отвечает (только парсит список клиентов;
+        // сессию держит KEEP_ALIVE каждые 3с). Любой наш отклик-запрос
+        // ([11] или RESUME) провоцирует BMC выгрузить холодный кэш тайлов
+        // — мигание статики. В WS-режиме не отвечаем; в туннельном (S2-era
+        // S4-TEST) оставляем прежний [11]-отклик.
+        if (!this._ws) this.sock?.write(ivtpHdr(IVTP.GET_FULL_SCREEN, 0));
         // >1 клиента = на BMC есть держатель (призрак) — заявляемся на мастер.
         if (this._ws && body.length >= 260) this._claimMaster('active-clients=' + Math.round(body.length / 130));
         break;
@@ -628,6 +644,11 @@ export class IvtpClient {
   _applyCursor() {
     const c = this._cursor;
     if (!c || !c.map || !c.pos || !this.fb.pix || !this.fb.width) return;
+    // Оверлей уместен ТОЛЬКО в OTHER(3): там позиция гостевого курсора
+    // существует лишь в пакетах BMC. В REL/ABS гость сам рисует софтовый
+    // курсор в кадре, а BMC-оверлей (с маской, позитивно-чёрной в XGA
+    // mode=2) превращается в чёрный квадрат 64×64 поверх шрифта/меню.
+    if (this._mouseMode !== 3) return;
     const { x: cx, y: cy } = c.pos;
     const fw = this.fb.width, fh = this.fb.height;
     const px = this.fb.pix;
@@ -728,7 +749,7 @@ export class IvtpClient {
     if (raw.length < 34) return;
     const f = this._frameHdr(raw);
     const ftype = this._frameType(f);
-    if (DEBUG) console.log(`[ivtp] FRAME comp=${f.compressionType} bytesPP=${f.bytesPP} frameSize=${f.frameSize} ${f.resX}x${f.resY} type=${ftype} raw=${raw.length}`);
+    if (DEBUG) console.log(`[ivtp] FRAME comp=${f.compressionType} flags=0x${(f.flags >>> 0).toString(16)} bytesPP=${f.bytesPP} frameSize=${f.frameSize} ${f.resX}x${f.resY} type=${ftype} raw=${raw.length}`);
     // Текстовые кадры: resX — колонки (80/132), поэтому проходят мимо
     // графики-охранки ниже (иначе «серый экран»: кадры дропались, рисовался
     // only blank-stub / мусор bytesPP=1).
@@ -739,7 +760,9 @@ export class IvtpClient {
       this._blank = false; // пошло реальное видео — заглушка не нужна
       this.events.onStatus?.('blank:off');
     }
-    if (this.fb.resize(f.resX, f.resY)) {
+    if (!this._resConfirm(f.resX, f.resY)) return;
+    const resized = this.fb.resize(f.resX, f.resY);
+    if (resized) {
       this.events.onStatus?.(`vesa:${f.resX}x${f.resY}@${f.bytesPP * 8}`);
       this._curSaved = null;
     }
@@ -751,7 +774,9 @@ export class IvtpClient {
     if (f.compressionType === 8 || f.compressionType === 10) {
       const rects = this._blitPIII(raw, f);
       this._applyCursor();
-      this.events.onFrame?.(this.fb, rects);
+      // после resize отдаём полный кадр: тайлы покрывают не всё, остальное
+      // в fb — старое/чёрное, браузер обязан получить всю картину
+      this.events.onFrame?.(this.fb, resized ? null : rects);
       return;
     }
     let pixels;
@@ -794,6 +819,19 @@ export class IvtpClient {
     };
   }
 
+  // Дебаунс смены разрешения: одиночный «лысый» кадр с другим resX/resY
+  // (glitch захвата) не должен сбрасывать fb в чёрное. Новое разрешение
+  // применяем только подтверждённым ДВУМЯ кадрами подряд; при первой встрече
+  // сразу запрашиваем полный кадр (JViewer: OnVideoRefreshRedirection),
+  // чтобы подтвердившийся кадр пришёл полным. true = применять кадр.
+  _resConfirm(w, h) {
+    if (!this.fb.width || (w === this.fb.width && h === this.fb.height)) { this._pendRes = null; return true; }
+    if (this._pendRes && this._pendRes.w === w && this._pendRes.h === h) { this._pendRes = null; return true; }
+    this._pendRes = { w, h };
+    this.refreshCapture(); // смена режима = JViewer OnVideoRefreshRedirection
+    return false;
+  }
+
   // SOCFrameHdr.getFrameType() — точно по Java: videoFlags BIT0=graphics,
   // BIT1=text; textFlags BIT2/3/4 выбирают ASCII_ONLY/ASCII_ATTR/_FONT.
   _frameType(f) {
@@ -834,6 +872,7 @@ export class IvtpClient {
     const tw = resX / 8, th = Math.floor(f.resY / charH);
     if (tw < 1 || tw > 400 || th < 1 || th > 300 || !resX || !f.resY) return;
     if (this._blank) { this._blank = false; this.events.onStatus?.('blank:off'); }
+    if (!this._resConfirm(resX, f.resY)) return;
     if (this.fb.resize(resX, f.resY)) { this.events.onStatus?.(`text:${tw}x${th}`); this._curSaved = null; }
     // курсор — поверх кадра: стереть старый оверлей до записи новых пикселей
     this._eraseCursor();
@@ -886,9 +925,9 @@ export class IvtpClient {
     const { resX, bytesPP } = f;
     if (bytesPP !== 4) { // 16bpp-планарность другая (2 плана u16) — пока raw
       this._blit(f, raw.subarray(34));
-      return;
+      return null; // full-screen blit
     }
-    if (raw.length < 36) return;
+    if (raw.length < 36) return [];
     const tileCnt = raw.readUInt16LE(34);
     const hdrLen = 2 + tileCnt * 2;                // TILE_CNT+TILE_HDR*cnt
     const pad = (hdrLen % 4) > 0 ? 4 - (hdrLen % 4) : 0;
@@ -899,7 +938,10 @@ export class IvtpClient {
     const npx = tileCnt * 32 * 32 * bytesPP;       // план-сегмент = tileCnt*1024
     const dst = Buffer.alloc(Math.max(npx, rleEnd - base));
     const n = drleBytes(raw, base, rleEnd, dst);
-    if (n < tileCnt * 32 * 32 * bytesPP) return;   // неполный кадр — дроп
+    if (n < tileCnt * 32 * 32 * bytesPP) {          // неполный кадр — дроп
+      this.refreshCapture();                        // как JViewer при исключении декодера
+      return [];
+    }
     // план-сегменты (как n9..n12 в Java: base, +n8, +2*n8, +3*n8)
     const n8 = tileCnt * 32 * 32;                  // размер одного плана
     const pB = 0, pG = n8, pR = 2 * n8, pA = 3 * n8;
@@ -908,6 +950,16 @@ export class IvtpClient {
     // Список тайлов = готовый dirty-регион кадра: отдаём его в RFB-мост
     // вместо полного экрана (VPN-канал: 32×32-тайл ≈ 4 КБ против 3 МБ).
     const rects = [];
+    if (DEBUG) {
+      const cols = Math.ceil(fw / 32), rows = Math.ceil(fh / 32);
+      const have = new Set();
+      for (let t = 0; t < tileCnt; t++) have.add(raw[36 + t * 2] + ':' + raw[37 + t * 2]);
+      const miss = [];
+      for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) if (!have.has(r + ':' + c)) miss.push(r + ',' + c);
+      let br = 0;
+      for (let y = 0; y < 40; y++) for (let x = 0; x < 300; x += 2) if ((this.fb.pix[y * fw + x] & 0xffffff) > 0x404040) br++;
+      console.log(`[ivtp] PIII tiles=${tileCnt}/${rows * cols} miss=${miss.length} hdr_bright=${br}`);
+    }
     for (let t = 0; t < tileCnt; t++) {
       const row = raw[36 + t * 2], col = raw[37 + t * 2]; // TileXY_PIII(row,col)
       const tx = col * 32, ty = row * 32;
@@ -1119,6 +1171,20 @@ export class IvtpClient {
   // ---- управление -----------------------------------------------------------
   invalidateFull() {
     if (this.state === 'live') this.sock?.write(ivtpHdr(IVTP.GET_FULL_SCREEN, 0));
+  }
+  // Полное обновление картинки как у JViewer (OnVideoRefreshRedirection =
+  // pauseRedirection [4] + resumeRedirection [6]): ПЕРЕЗАПУСКАЕТ конвейер
+  // захвата BMC — после resume приходит НАСТОЯЩИЙ полный кадр потоком.
+  // ВАЖНО: [11] GET_FULL_SCREEN сюда НЕ добавлять — это выгрузка кэша
+  // тайлов, который после рестарта ещё холоден, и его dump затирает
+  // прорисованную статику чёрным (мигание шапки, RX300 S8 8.05F).
+  refreshCapture() {
+    if (this.state !== 'live' || !this.sock) return false;
+    this.sock.write(ivtpHdr(IVTP.PAUSE, 0));
+    setTimeout(() => {
+      if (this.state === 'live' && this.sock) this.sock.write(ivtpHdr(IVTP.RESUME, 0));
+    }, 300);
+    return true;
   }
   // MediaRedirectionState (IVTP [24], status: 1=старт, 0=стоп). JViewer шлёт
   // это по KVM-каналу при start/stop редиректа CD/FD/HD — BMC по нему

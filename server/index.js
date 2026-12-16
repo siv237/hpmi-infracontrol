@@ -211,10 +211,16 @@ async function startSession(sess, host, user, pass, port, secure) {
     sess.cli = cli;
     sess.engine = plat.manifest.id;
     await cli.start();
-    // Keyframe: просим BMC переслать полный экран (статика/бланк молчат),
-    // forceFull() гарантирует full-repaint браузерам.
+    // Keyframe: forceFull() гарантирует full-repaint браузерам. Периодический
+    // запрос полного экрана с BMC — только для S2: у IVTP/SP-X [11] — это
+    // выгрузка кэша тайлов, которая при холодном кэше затирает прорисованную
+    // статику чёрным (мигание шапки каждые 10 с). IVTP получает полные кадры
+    // через refreshCapture (старт/смена режима/битый кадр).
     sess._keyframe = setInterval(() => {
-      try { sess.cli?.invalidateFull?.(); sess.forceFull(); } catch {}
+      try {
+        if (sess.engine !== 'ami-soc') sess.cli?.invalidateFull?.();
+        sess.forceFull();
+      } catch {}
     }, 10000);
     return sess;
   }
@@ -556,7 +562,12 @@ const server = http.createServer(async (req, res) => {
       if (typeof c.setMouseMode !== 'function') return json(res, 400, { ok: false, error: 'платформа не поддерживает смену режима мыши' });
       c.setMouseMode(m);
       return json(res, 200, { ok: true, mode: m });
-    } else return json(res, 400, { ok: false, error: 'action: move|down|up|click|mode' });
+    } else if (action === 'refresh') {
+      // Принудительный полный захват (pause/resume) — против холодного кэша
+      // тайлов BMC (чёрные статичные области после переподключения).
+      if (typeof c.refreshCapture !== 'function') return json(res, 400, { ok: false, error: 'платформа не поддерживает refreshCapture' });
+      return json(res, 200, { ok: c.refreshCapture() });
+    } else return json(res, 400, { ok: false, error: 'action: move|down|up|click|mode|refresh' });
     return json(res, 200, { ok: true, x, y, action, button: body.button || null, mouseMode: c._mouseMode || null });
   }
 
