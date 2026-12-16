@@ -1834,3 +1834,13 @@ login()+createConsole() внутри модуля).
 - Реализован порт AsciiAttr(Font)FrameHndlr/FontTable (JViewer-SOC_S4.jar):
   cells+шрифт 65536б, палитра 0x1001, VGA16 по умолчанию. Живая проверка:
   меню загрузчика ALT VPE рендерится. Страница: knowledge/irmc-s4-ivtp.md.
+
+## [2026-12-16] fix | мышь ami-soc: всегда ABS (RX300 S8)
+- Причина «мышь не работает»: HID-дескриптор гаджета 046b:ff10 объявляет
+  ABS+REL → evdev классифицирует event3 как TOUCHSCREEN и игнорирует REL
+  (подтверждено /tmp/x11.log в госте). Дельты (REL/OTHER-3) до ядра доходят
+  (cat /dev/input/event3), X их отбрасывает.
+- console-ivtp.js: убран REL-путь для OTHER-3, mouseTo/flush — всегда ABS
+  (mode=1 оставлен REL). /api/mouse расширен (move/down/up/click/mode).
+- Живая проверка: ховер-тултип и клик «Далее» в Anaconda ALT VPE работают.
+- Страница: knowledge/irmc-s4-ivtp.md.

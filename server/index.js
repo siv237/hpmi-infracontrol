@@ -523,6 +523,43 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true, steps: steps.length });
   }
 
+  // Мышь (агентный путь и отладка): {token, x, y, button?, action?}.
+  // x,y — пиксели текущего экрана гостя. button: left|right|middle;
+  // action: move (без кнопки), down, up, click (down+up). Ответ содержит
+  // режим мыши от BMC — видно, ABS или REL сейчас активен.
+  if (url.pathname === '/api/mouse' && req.method === 'POST') {
+    const body = await readJson(req, res);
+    if (!body) return;
+    const s = sessions.get(body.token);
+    if (!s || !s.cli) return json(res, 404, { ok: false, error: 'no session' });
+    if (s.serverId && !req.srvOk(s.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
+    s.lastApiAt = Date.now();
+    const x = Math.max(0, Math.min(s.width || 4096, Number(body.x) || 0));
+    const y = Math.max(0, Math.min(s.height || 4096, Number(body.y) || 0));
+    const BTN = { left: 1, right: 2, middle: 4 };
+    const mask = body.button ? (BTN[String(body.button).toLowerCase()] || 0) : 0;
+    const action = String(body.action || (body.button ? 'click' : 'move')).toLowerCase();
+    const c = s.cli;
+    if (typeof c.mouseTo !== 'function' && typeof c.mouseAbs !== 'function' && typeof c.mouseMove !== 'function') return json(res, 400, { ok: false, error: 'мышь не поддерживается платформой' });
+    const moveTo = (xx, yy) => { if (typeof c.mouseTo === 'function') c.mouseTo(xx, yy); else if (c.mouseAbs) c.mouseAbs(xx, yy); else c.mouseMove(xx, yy); };
+    if (action === 'move') moveTo(x, y);
+    else if (action === 'down') { moveTo(x, y); if (c.mouseButtons) c.mouseButtons(x, y, mask); else c.buttonState && c.buttonState(x, y, mask); }
+    else if (action === 'up') { moveTo(x, y); if (c.mouseButtons) c.mouseButtons(x, y, 0); else c.buttonState && c.buttonState(x, y, 0); }
+    else if (action === 'click') {
+      moveTo(x, y);
+      if (c.mouseButtons) { c.mouseButtons(x, y, mask); } else { c.buttonState && c.buttonState(x, y, mask); }
+      await new Promise((r) => setTimeout(r, Math.max(10, Math.min(500, Number(body.hold) || 60))));
+      if (c.mouseButtons) c.mouseButtons(x, y, 0); else c.buttonState && c.buttonState(x, y, 0);
+    } else if (action === 'mode') {
+      const m = Number(body.mode) || 0;
+      if (![1, 2, 3].includes(m)) return json(res, 400, { ok: false, error: 'mode: 1|2|3' });
+      if (typeof c.setMouseMode !== 'function') return json(res, 400, { ok: false, error: 'платформа не поддерживает смену режима мыши' });
+      c.setMouseMode(m);
+      return json(res, 200, { ok: true, mode: m });
+    } else return json(res, 400, { ok: false, error: 'action: move|down|up|click|mode' });
+    return json(res, 200, { ok: true, x, y, action, button: body.button || null, mouseMode: c._mouseMode || null });
+  }
+
   // Ввод ТЕКСТОМ (агентный путь): {token, text} — сервер конвертирует строку
   // в HID-нажатия (server/hid.js): US-раскладка, shift для регистра,
   // кириллица через ЙЦУКЕН с Alt+Shift, '\n' = Enter. Опции: wait=true —

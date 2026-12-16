@@ -85,9 +85,26 @@ VESA16FrameHndlr.get_set_byte) — не реализовано, на S4-TEST н�
   отпускание = код убран (слот обнуляется);
 - мышь ABS: буфер 47б / pktSize 39; dataLen 7; tailLen 6; отчёт
   `btn(1) x-i16 y-i16 wheel(1)` (×32767/screenW). btn: bit0 L, bit1 R,
-  bit2 M (m_mouseListener). Режим мыши BMC сообщает в [10] (2=ABSOLUTE);
-  [28] для ВЫБОРА режима шлётся как hdr(28, size=0, status=mode) —
-  **не payload!** (SendMouseMode).
+  bit2 M (m_mouseListener). Режим мыши BMC сообщает в [10] (1=REL, 2=ABS,
+  3=OTHER); [28] для ВЫБОРА режима шлётся как hdr(28, size=0, status=mode) —
+  **не payload!** (SendMouseMode). На RX300 S8 (fw 8.05F) [28] проигнорирован
+  (ни реанонса [10], ни смены поведения).
+- **Мышь: всегда слать ABS (кроме mode=1).** Живая диагностика RX300 S8
+  (ALT VPE installer): HID-дескриптор гаджета (Vendor 046b:Product ff10,
+  «American Megatrends Inc. Virtual Keyboard and Mouse») объявляет И ABS,
+  И REL оси → evdev/libinput в госте классифицирует интерфейс input1
+  (event3/mouse0) как TOUCHSCREEN — «touchpads, tablets and touchscreens
+  ignore relative axes» (/tmp/x11.log) — и ДЕЛЬТЫ (REL, в т.ч. в режиме
+  OTHER-3, как шлёт JViewer) игнорируются. ABS-координаты работают.
+  JViewer в OTHER-3 двигает локальный курсор через java.awt.Robot и шлёт
+  REL-чанки ≤126 — на этом госте тоже бы не работало.
+- Диагностика мыши в госте без глаз: `/proc/bus/input/devices` (есть ли
+  input1 Handlers=mouse0 eventN, биты REL/ABS), `cat /dev/input/eventN >
+  /tmp/ev.bin &` + API-движения + размер файла (24 байта = 1 input_event на
+  x86_64), лог X у Anaconda — `/tmp/x11.log` (строки eudev «Configuring as
+  ...»). На инсталляционном rootfs многие бинарники не исполняются (EIO при
+  чтении страниц) — работают только кэшированные (cat/ls/grep); для захвата
+  годятся `cat ... &` + `ls -l` + встроенный `kill %1`.
 - Проверка ввода без глазами: ASCII-рендер fb до/после (в тесте «kilo»
   строки консоли изменились — ввод подтверждён). Диф-метрика по пикселям
   обманчива на текстовых консолях (курсор не мигает — диф 0 даже при

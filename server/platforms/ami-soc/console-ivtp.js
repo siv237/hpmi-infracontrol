@@ -174,6 +174,12 @@ export class IvtpClient {
     this._mods = 0;
     this._keys = new Set();
     this._mx = 0; this._my = 0; this._mbtn = 0; this._mwheel = 0;
+    // Режим мыши от BMC (пакет [10]): 1=RELATIVE, 2=ABSOLUTE, 3=OTHER.
+    // Нативные вьюеры (Java USBMouseRep.report, HTML5 window.mousemode)
+    // СЛЕДУЮТ ему; раньше [10] игнорировался и всегда слал ABS — без
+    // планшет-драйвера в госте (early boot/инсталлятор) мышь «не работает».
+    this._mouseMode = 0;
+    this._relPos = null; // модель позиции курсора гостя для RELATIVE
     this._cursor = { mode: 0, pal: [], map: null, pos: null, dirty: false };
     // Текстовый режим (ASCII/ASCII_ATTR/ASCII_ATTR_FONT): таблица шрифтов
     // 2048 глифов × 32б (FontTable.FONT_TABLE_SIZE=65536), палитра 256,
@@ -450,7 +456,16 @@ export class IvtpClient {
         // >1 клиента = на BMC есть держатель (призрак) — заявляемся на мастер.
         if (this._ws && body.length >= 260) this._claimMaster('active-clients=' + Math.round(body.length / 130));
         break;
-      case IVTP.GET_USB_MOUSE_MODE: break;    // [10] текущий mouse-mode — игнор
+      case IVTP.GET_USB_MOUSE_MODE: {
+        // [10] режим мыши от BMC (payload[0]): 1=RELATIVE, 2=ABSOLUTE, 3=OTHER.
+        const m = body.length ? body[0] : 0;
+        if (m !== this._mouseMode) {
+          this._mouseMode = m;
+          this._relPos = null; this._otherLast = null; // синхронизируем позицию при первом же движении
+          this.events.onStatus?.('mouse:' + (m === 1 ? 'rel' : m === 2 ? 'abs' : 'other-' + m));
+        }
+        break;
+      }
       case IVTP.GET_KEYBD_LED:
         // [20] KBD_LED_RECVD: HTML5-вьюер отвечает RESUME [6] — BMC после этого
         // начинает слать видеопоток. В Java-пути не требуется (там [51]/[11]).
@@ -534,6 +549,7 @@ export class IvtpClient {
           this._blank = true;
           this.fb.pix = new Uint32Array(1024 * 768);
           this.fb.width = 1024; this.fb.height = 768;
+          this._curSaved = null;
           this.fb.pix.fill(0xff3a3a3a); // тёмно-серый «нет сигнала»
           this.events.onStatus?.('blank:no-signal');
           this.events.onFrame?.(this.fb, null);
@@ -564,9 +580,9 @@ export class IvtpClient {
     const y = body.readInt32LE(16);
     this._cursor.pos = enable ? { x, y } : null;
     this._cursor.dirty = true;
-    // onFrame НЕ шлём: fb от позиции курсора не меняется (композитинг
-    // _drawCursor не подключён), а раньше каждое движение мыши гнало
-    // полный кадр 3 МБ по VPN-каналу.
+    // OTHER-режим: позиция курсора — единственный источник движения
+    // курсора для браузера; рисуем оверлей и шлём его rect.
+    this._refreshCursorPush();
   }
 
   // [4098] HardwareCursor (до 3125б, Read_data): mode(1) pos_x(2) pos_y(2)
@@ -596,23 +612,38 @@ export class IvtpClient {
       map.push(row);
     }
     this._cursor = { mode, pal, map, pos: { x: px, y: py }, dirty: true };
-    // onFrame не шлём — см. комментарий в _onCursorPos.
+    this._refreshCursorPush();
   }
 
-  // Композитинг курсора в fb (вызывается из fb()/снапшота до выдачи пикселей):
-  // рисуем поверх текущего буфера 64×64 с XOR по образцу Aligncursor.
-  _drawCursor() {
+  // Композитинг курсора в fb: OTHER-режим (3) — единственный способ увидеть
+  // курсор гостя (его HID-дельт не существует). Пиксели под курсором
+  // сохраняются (_curSaved) и восстанавливаются при каждом перерисовывании,
+  // поэтому оверлей не «мажется». Вызывается: после каждого видео-кадра,
+  // при смене позиции/формы курсора, перед чтением fb снапшотом.
+  _eraseCursor() {
+    const sv = this._curSaved; if (!sv) return;
+    this.fb.pix.set(sv.buf, sv.off);
+    this._curSaved = null;
+  }
+  _applyCursor() {
     const c = this._cursor;
-    if (!c || !c.map || !c.pos || !this.fb.pix) return;
+    if (!c || !c.map || !c.pos || !this.fb.pix || !this.fb.width) return;
     const { x: cx, y: cy } = c.pos;
     const fw = this.fb.width, fh = this.fb.height;
     const px = this.fb.pix;
+    const x0 = Math.max(0, cx), y0 = Math.max(0, cy);
+    const x1 = Math.min(fw, cx + 64), y1 = Math.min(fh, cy + 64);
+    if (x1 <= x0 || y1 <= y0) return;
+    const off = y0 * fw + x0;
+    const buf = new Uint32Array((y1 - y0) * fw);
+    for (let y = y0; y < y1; y++) buf.set(px.subarray(y * fw + x0, y * fw + x1), (y - y0) * fw);
+    this._curSaved = { off, buf, w: x1 - x0, h: y1 - y0, x: x0, y: y0 };
     for (let i = 0; i < 64; i++) {
       const y = cy + i;
-      if (y < 0 || y >= fh) continue;
+      if (y < y0 || y >= y1) continue;
       for (let n6 = 63, n = 0; n < 64; n6--, n++) {
-        const x = cx + n6; // колонка слева направо = бит 63..0
-        if (x < 0 || x >= fw) continue;
+        const x = cx + n6;
+        if (x < x0 || x >= x1) continue;
         const l = BigInt(c.map[i][0]);   // map0
         const l5 = BigInt(c.map[i][1]);  // map1
         const b0 = (l >> BigInt(n6)) & 1n;
@@ -641,6 +672,18 @@ export class IvtpClient {
       }
     }
     c.dirty = false;
+  }
+  // Позиция/форма изменились: стереть старый оверлей, нарисовать новый,
+  // отправить в браузер объединённый rect (64×64 на старую+новую позицию).
+  _refreshCursorPush() {
+    const prev = this._curSaved;
+    this._eraseCursor();
+    this._applyCursor();
+    if (!this._curSaved && !prev) return;
+    const rects = [];
+    const add = (s) => { if (s) rects.push({ x: s.x, y: s.y, w: s.w, h: s.h }); };
+    add(prev); add(this._curSaved);
+    this.events.onFrame?.(this.fb, rects);
   }
 
   // [25]: body = fragNum(2 LE) + payload. Первый фрагмент: fragNum&0x7fff==0;
@@ -698,11 +741,16 @@ export class IvtpClient {
     }
     if (this.fb.resize(f.resX, f.resY)) {
       this.events.onStatus?.(`vesa:${f.resX}x${f.resY}@${f.bytesPP * 8}`);
+      this._curSaved = null;
     }
+    // курсор — аппаратный оверлей поверх кадра: стереть до записи пикселей,
+    // наложить после (иначе тянется шлейфом по не перекрытым тайлам)
+    this._eraseCursor();
     // PIII-путь (comp 8/10): тайлы + планарные пиксели (VESA32FrameHndlr
     // .handleTileData_PIII). Иной формат — старые план-обработчики ниже.
     if (f.compressionType === 8 || f.compressionType === 10) {
       const rects = this._blitPIII(raw, f);
+      this._applyCursor();
       this.events.onFrame?.(this.fb, rects);
       return;
     }
@@ -721,6 +769,7 @@ export class IvtpClient {
       default: pixels = raw.subarray(34); break; // QLZW и пр. — сырьё, пока без
     }
     this._blit(f, pixels);
+    this._applyCursor();
     this.events.onFrame?.(this.fb, null);
   }
 
@@ -785,7 +834,9 @@ export class IvtpClient {
     const tw = resX / 8, th = Math.floor(f.resY / charH);
     if (tw < 1 || tw > 400 || th < 1 || th > 300 || !resX || !f.resY) return;
     if (this._blank) { this._blank = false; this.events.onStatus?.('blank:off'); }
-    if (this.fb.resize(resX, f.resY)) this.events.onStatus?.(`text:${tw}x${th}`);
+    if (this.fb.resize(resX, f.resY)) { this.events.onStatus?.(`text:${tw}x${th}`); this._curSaved = null; }
+    // курсор — поверх кадра: стереть старый оверлей до записи новых пикселей
+    this._eraseCursor();
     const cellsLen = tw * th * 2;
     if (ftype === 2) {
       const start = 34 + cellsLen;
@@ -797,6 +848,7 @@ export class IvtpClient {
     if (34 + (ftype === 0 ? tw * th : cellsLen) > raw.length) return;
     this._textState = { raw, f, type: ftype, tw, th, charH, resX };
     this._renderText();
+    this._applyCursor();
     this.events.onFrame?.(this.fb, null);
   }
 
@@ -949,8 +1001,73 @@ export class IvtpClient {
   _mouseFlush() {
     const f = this.fb;
     const w = f.width || 1024, h = f.height || 768;
+    if (this._mouseMode === 1) return this._mouseRelFlush(w, h);
+    // OTHER(3) — ТОЖЕ ABS: HID-дескриптор гаджетаdeclaring и ABS, и REL,
+    // поэтому evdev/libinput в госте классифицирует устройство как TOUCHSCREEN
+    // («touchpads, tablets and touchscreens ignore relative axes» — Xorg.log)
+    // и ДЕЛЬТЫ игнорирует. ABS-координаты работают в любом режиме.
+    this._relPos = null;
     this.sendMouseAbs(this._mbtn & 7, this._mx || 0, this._my || 0, this._mwheel, w, h);
     if (this._mwheel) { this._mwheel = 0; } // колесо — импульс
+  }
+  // OTHER (3): гость ведёт курсор относительно (PS/2-дельты), BMC зеркалит
+  // его оверлеем 4098/4099. JViewer (MousesendTask, MouseShowCursor) шлёт
+  // ДЕЛЬТЫ движения REL-отчётами чанками ≤126 и тем же путём кнопки.
+  // Absolute-координаты гость игнорирует — отсюда «мышь не пашет».
+  _sendRelChunks(btn, dx, dy, wheel) {
+    let first = true;
+    do {
+      const sx = Math.max(-126, Math.min(126, dx));
+      const sy = Math.max(-126, Math.min(126, dy));
+      this._sendRel(btn, sx, sy, first ? wheel : 0);
+      dx -= sx; dy -= sy; first = false;
+    } while (dx !== 0 || dy !== 0);
+  }
+  // Явная заявка режима мыши: [28] SET_MOUSE_MODE size=0 status=mode
+  // (Java KVMClient.SendMouseMode; урок S2: без явного объявления BMC
+  // остаётся в режиме по умолчанию и координаты трактует неверно).
+  setMouseMode(mode) {
+    if (this.state !== 'live') return false;
+    this.sock?.write(ivtpHdr(IVTP.SET_MOUSE_MODE, 0, mode & 0xff));
+    return true;
+  }
+
+  // Единая точка «навести курсор на экранные координаты» (API/агенты):
+  // REL — угловая синхронизация + дельты, ABS/OTHER — absolute.
+  mouseTo(x, y) {
+    this._otherLast = null;
+    this.mouseAbs(x, y);
+  }
+  // RELATIVE: гость двигает курсор дельтами — держим теневую позицию.
+  // Первое движение после входа в режим: увозим курсор гостя в (0,0)
+  // серией -127×-127 (перехлест до края безопасен), дальше — дельты.
+  _mouseRelFlush(w, h) {
+    const x = Math.max(0, Math.min(w - 1, this._mx || 0));
+    const y = Math.max(0, Math.min(h - 1, this._my || 0));
+    if (!this._relPos) {
+      for (let i = 0; i < 8; i++) this._sendRel(0, -127, -127, 0);
+      this._relPos = { x: 0, y: 0 };
+    }
+    let dx = x - this._relPos.x, dy = y - this._relPos.y;
+    const btn = this._mbtn & 7, wheel = this._mwheel;
+    let first = true;
+    while (dx !== 0 || dy !== 0 || first) {
+      const sx = Math.max(-127, Math.min(127, dx));
+      const sy = Math.max(-127, Math.min(127, dy));
+      this._sendRel(first ? btn : this._mbtn & 7, sx, sy, first ? wheel : 0);
+      dx -= sx; dy -= sy; first = false;
+      if (dx === 0 && dy === 0) break;
+    }
+    this._relPos = { x, y };
+    if (this._mwheel) this._mwheel = 0;
+  }
+  _sendRel(btn, dx, dy, wheel) {
+    // RELreport (USBMouseRep): [btn, dx(i8), dy(i8), wheel] — dataLen 5, tailLen 4.
+    const rep = Buffer.alloc(4);
+    rep[0] = btn & 7;
+    rep.writeInt8(dx, 1); rep.writeInt8(dy, 2);
+    rep[3] = wheel & 0xff;
+    this._sendHid(0x31, 0x20, 1, 5, 4, rep);
   }
   // HID-пакет — точный порт USBKeyboardRep.report()/USBMouseRep.ABSreport()
   // (put-последовательность посчитана ДОСЛОВНО от Java):
