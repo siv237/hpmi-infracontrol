@@ -6,7 +6,7 @@
 
 import http from 'node:http';
 import net from 'node:net';
-import { readFile, writeFile as fsWriteFile, mkdir as fsMkdir } from 'node:fs/promises';
+import { readFile, writeFile as fsWriteFile, mkdir as fsMkdir, stat as fsStat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -467,7 +467,11 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname.startsWith('/api/snapshot/') && req.method === 'GET') {
     const token = decodeURIComponent(url.pathname.slice('/api/snapshot/'.length));
     const s = sessions.get(token);
-    if (!s || !s.cli) return json(res, 404, { ok: false, error: 'no session' });
+    if (!s) return json(res, 404, { ok: false, error: 'no session' });
+    // Сессия жива, но движок переподключается к BMC (morg mode-switch/BOOT):
+    // cli временно null. Раньше это отдавалось как 404 «no session» и UI по
+    // нему убивал iframe (мигание + «сессия закрыта»), мешая авто-реконнекту.
+    if (!s.cli) return json(res, 200, { ok: false, error: 'reconnecting', state: s.state });
     if (s.serverId && !req.srvOk(s.serverId)) return json(res, 403, { ok: false, error: 'сервер вне прав токена' });
     s.lastApiAt = Date.now();
     // Единый путь через sess.fb(): S2 — getRGB() (палитра→0x00RRGGBB),
@@ -1514,8 +1518,13 @@ const server = http.createServer(async (req, res) => {
     const noStore = rel === 'vnc.html' || !/\.[a-z0-9]+$/i.test(rel);
     try {
       const data = await readFile(fpath);
-      res.writeHead(200, { 'content-type': mimeFor(fpath), ...(noStore ? { 'cache-control': 'no-store' } : {}) });
-      return res.end(data);
+      // no-cache + Last-Modified для ассетов: браузер ВСЕГДА ревалидирует
+      // (304 дешёвый), правки вида фикса декодера применяются без hard-refresh.
+      const st = await fsStat(fpath);
+      const lm = st.mtime.toUTCString();
+      const cc = noStore ? { 'cache-control': 'no-store' } : { 'cache-control': 'no-cache' };
+      if (req.headers['if-modified-since'] === lm) { res.writeHead(304, { ...cc, 'last-modified': lm }); return res.end(); }
+      return res.writeHead(200, { 'content-type': mimeFor(fpath), 'last-modified': lm, ...cc }).end(data);
     } catch {
       // Directory/extension-less routes -> vnc.html; otherwise 404 (never return
       // HTML for a .js/.css request, that breaks ES modules).
@@ -1634,7 +1643,9 @@ server.on('upgrade', (req, socket, head) => {
     const token = url.searchParams.get('token');
     const sess = token && sessions.get(token);
     if (!sess) { socket.write('HTTP/1.1 404 Not Found\r\n\r\n'); socket.destroy(); return; }
-    if (!sess.cli) { socket.write('HTTP/1.1 409 Conflict\r\n\r\n'); socket.destroy(); return; }
+    // cli может быть временно null (движок переподключается к BMC) — НЕ 409:
+    // noVNC переживёт паузу (ServerInit 0x0, затем DesktopSize+кадр когда
+    // движок вернётся). 409 здесь раньше ронял reconnect-цикл noVNC.
     wss.handleUpgrade(req, socket, head, (ws) => {
       if (ws.protocol) { /* keep negotiated subprotocol */ }
       sess.clients.add(ws);

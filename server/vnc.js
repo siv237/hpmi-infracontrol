@@ -1,7 +1,10 @@
 // Minimal RFB 3.8 server over WebSocket, bridging the live iRMC AVR stream
 // (IrmcClient framebuffer) to a browser VNC client (noVNC-style, canvas).
-// Security: none (the WebSocket endpoint is authenticated by session token),
-// raw encoding only. Keyboard/mouse events are forwarded to the iRMC.
+// Security: none (the WebSocket endpoint is authenticated by session token).
+// Encodings: RRE (если клиент его принимает) + Raw fallback. RRE на
+// консольном контенте (плоские цвета) даёт 10-100x выигрыш против Raw
+// 32bpp (3 МБ на полный кадр) — критично для медленных VPN-каналов.
+// Keyboard/mouse events are forwarded to the iRMC.
 
 const RFB = Buffer.from('RFB 003.008\n', 'ascii');
 
@@ -46,11 +49,13 @@ const KEYSYM_TO_HID = {
 
 export function attachVnc(ws, sess) {
   // sess: { fb(), subscribe(cb), unsubscribe(cb), key(scancode,down), mouseMove(x,y), buttonState(x,y,mask), onClose() }
-  const write = (b) => { if (ws.readyState === 1) ws.send(b); };
+  const write = (b) => { if (ws.readyState === 1) { ws.send(b); return true; } return false; };
 
   let buf = Buffer.alloc(0);
   let phase = 'version';
   let clientFmt = null; // {bpp, redShift, greenShift, blueShift, redMax, greenMax, blueMax}
+  let encRRE = false;   // клиент принял RRE (SetEncodings)
+  let lastFullAt = 0;   // когда последний раз уходил ПОЛНЫЙ кадр (анти-шторм)
   let keepalive = null;
 
   // Update scheduling: iRMC frames are pushed; coalesce to at most one wire
@@ -60,7 +65,8 @@ export function attachVnc(ws, sess) {
   let pendingFull = false;
   let flushTimer = null;
   let flushing = false;
-  const MAX_BUFFERED = 1 << 20; // skip frames while >1MB is unsent in the socket
+  const MAX_BUFFERED = 256 * 1024; // перегрузка сокета: выше — тормозим (bufferbloat = пинги по 20с на VPN)
+  const FULL_MIN_INTERVAL = 3000;  // полный кадр при заторе — не чаще этого
   const FRAME_MS = 40;          // ~25 fps cap
 
   // FramebufferSize last told to noVNC; a change -> emit DesktopSize + full.
@@ -70,6 +76,18 @@ export function attachVnc(ws, sess) {
   // bbox у IBM), [] = изменений нет. Раньше null терялся (становился []) и
   // IVTP-кадры вообще не уходили в браузер — экран обновлялся только
   // 10-секундным keyframe, ввод «долетал» за секунды.
+  //
+  // SOC отдаёт ЭКРАН ЦЕЛИКОМ тайлами каждую кадр-пачку (~768 тайлов) —
+  // реальных изменений на кадре обычно несколько пикселей (курсор, спиннер).
+  // baseline: пиксели последнего ОТПРАВЛЕННОГО кадра; на flush сверяем
+  // кандидаты с ним и шлём только реально отличающиеся области. Без этого
+  // каждый кадр = полный экран (RRE 873K / Raw 3МБ) даже при одном пикселе.
+  let baseline = null; // Uint32Array канонических пикселей (0x00RRGGBB)
+  let baseW = 0, baseH = 0;
+  // Полный кадр ОБЯЗАТЕЛЕН (non-incremental FBUR, keyframe, ремонт после
+  // затора): клиент сбросил канвас/потерял кадры — diff его не починит,
+  // он «уже думает, что всё есть». Такие кадры идут мимо baseline-фильтра.
+  let forceFull = false;
   const frameCb = (fb, rects) => {
     if (phase !== 'ready') return;
     if (rects === null) pendingFull = true;
@@ -85,13 +103,16 @@ export function attachVnc(ws, sess) {
     if (phase !== 'ready') return;
     pendingRects = null;
     pendingFull = true;
+    forceFull = true;
     scheduleFlush();
   };
   if (sess.onFull) sess.onFull(forceFullCb);
 
   function scheduleFlush() {
     if (flushTimer || flushing || phase !== 'ready') return;
-    flushTimer = setTimeout(() => { flushTimer = null; doFlush(); }, FRAME_MS);
+    // Адаптивный темп: при накоплении неотправленного — режем fps.
+    const pace = ws.bufferedAmount > 128 * 1024 ? 120 : FRAME_MS;
+    flushTimer = setTimeout(() => { flushTimer = null; doFlush(); }, pace);
   }
 
   function sizeOf() { return (sess.fbSize ? sess.fbSize() : sess.fb()); }
@@ -102,11 +123,14 @@ export function attachVnc(ws, sess) {
     try {
       if (ws.readyState !== 1) return;
       if (ws.bufferedAmount > MAX_BUFFERED) {
-        // Client can't keep up: drop the stale partial queue, resend a full
-        // frame once the socket drains.
-        pendingRects = null;
-        pendingFull = true;
-        setTimeout(scheduleFlush, 100);
+        // Клиент не успевает (медленный канал). РАНЬШЕ: дроп очереди и
+        // полная переотправка каждые 100мс — 3МБ Raw штормили VPN в
+        // непрерывный затор (пинги до 20с). ТЕПЕРЬ: частичные прямоугольники
+        // сливаем в один bbox и ждём дренажа; полный кадр — не чаще
+        // FULL_MIN_INTERVAL.
+        if (pendingRects && pendingRects.length > 32) pendingRects = [bboxOf(pendingRects)];
+        if (Date.now() - lastFullAt > FULL_MIN_INTERVAL) { pendingRects = null; pendingFull = true; forceFull = true; }
+        setTimeout(scheduleFlush, 250);
         return;
       }
       const d = sizeOf();
@@ -120,14 +144,17 @@ export function attachVnc(ws, sess) {
       const rects = pendingRects;
       pendingRects = null;
       pendingFull = false;
-      if (full) sendUpdate(null);
+      if (full) { lastFullAt = Date.now(); sendUpdate(null); }
       else if (rects && rects.length) sendUpdate(rects);
     } finally {
       flushing = false;
     }
   }
 
-  function fail(msg) { try { ws.close(1002, msg); } catch {} atexit(); }
+  function fail(msg) {
+    if (process.env.IRMC_DEBUG === '1') console.log(`[vnc] FAIL close: ${msg}`);
+    try { ws.close(1002, msg); } catch {} atexit();
+  }
 
   function atexit() {
     if (keepalive) clearInterval(keepalive);
@@ -140,14 +167,37 @@ export function attachVnc(ws, sess) {
     const d = sizeOf();
     const w = d.width, h = d.height;
     if (!w || !h) return;
-    // Validate rects; too many small rects -> one full-screen rect.
+    // Validate rects; много мелких -> один bbox (не весь экран: на VPN
+    // полноэкранный Raw = 3МБ, bbox — на порядки меньше).
     let rs;
     if (rects && rects.length) {
       rs = rects.filter((r) => r.w > 0 && r.h > 0 && r.x >= 0 && r.y >= 0 && r.x < w && r.y < h);
-      if (rs.length > 64) rs = null;
     } else rs = null;
     if (!rs) rs = [{ x: 0, y: 0, w, h }];
     const fb = sess.fb(rs); // expand only the regions we are about to send
+    // Дифф с baseline: из тайлов-кандидатов оставляем только те, где пиксели
+    // реально отличаются от последнего отправленного этому клиенту кадра.
+    // ОБХОД: forceFull (non-incremental FBUR / keyframe / ремонт после
+    // затора) и смена размера — клиентский канвас сброшен, «отличий нет»
+    // его не починит: канвас чист, а baseline «помнит» картинку.
+    const mustFull = forceFull || w !== sentW || h !== sentH;
+    if (!mustFull && baseline && baseW === w && baseH === h && baseline.length >= w * h) {
+      // Крупные кандидаты (text-движок отдаёт null = «весь экран» на каждый
+      // текстовый кадр) дробим на блоки 64×64 и сверяем поблочно: иначе
+      // мигание курсора/счётчика отправляет полный экран каждый раз.
+      const cand = [];
+      for (const r of rs) {
+        if (r.w * r.h > 64 * 64) {
+          for (let by = r.y; by < r.y + r.h; by += 64)
+            for (let bx = r.x; bx < r.x + r.w; bx += 64)
+              cand.push({ x: bx, y: by, w: Math.min(64, r.x + r.w - bx), h: Math.min(64, r.y + r.h - by) });
+        } else cand.push(r);
+      }
+      rs = cand.filter((r) => regionDiffers(fb.pix, w, r));
+      if (!rs.length) return; // кадр совпадает с тем, что уже у клиента
+    }
+    if (rs.length > 64) rs = [bboxOf(rs)];
+    const bppB = Math.max(1, Math.round(((clientFmt || DEFAULT_FMT).bpp || 32) / 8));
     // RFB FramebufferUpdate layout REQUIRES each rect header to be immediately
     // followed by its own data: [msg hdr][hdr1][pix1][hdr2][pix2]... NOT all
     // headers first then all payloads (noVNC reads them interleaved -> desync
@@ -176,18 +226,104 @@ export function attachVnc(ws, sess) {
     for (const r of rs) {
       const W = Math.min(r.w, w - r.x);
       const H = Math.min(r.h, h - r.y);
+      const conv = convertRect(fb, r.x, r.y, W, H);
+      let enc = 0, payload = conv;
+      if (encRRE) {
+        const rre = encodeRRE(conv, W, H, bppB);
+        if (rre) { enc = 2; payload = rre; }
+      }
       const rh = Buffer.alloc(12);
       rh.writeUInt16BE(r.x, 0);
       rh.writeUInt16BE(r.y, 2);
       rh.writeUInt16BE(W, 4);
       rh.writeUInt16BE(H, 6);
-      rh.writeUInt32BE(0, 8); // Raw encoding
-      const conv = convertRect(fb, r.x, r.y, W, H);
-      parts.push(rh, conv);
+      rh.writeUInt32BE(enc, 8); // 0=Raw, 2=RRE
+      parts.push(rh, payload);
     }
     const composed = Buffer.concat(parts);
-    if (process.env.IRMC_DEBUG === '1') console.log(`[vnc] update rects=${rs.length} ${w}x${h} bytes=${composed.length} full=${!rects || !rects.length}`);
-    write(composed);
+    if (process.env.IRMC_DEBUG === '1') console.log(`[vnc] update rects=${rs.length} ${w}x${h} bytes=${composed.length} full=${!rects || !rects.length} rre=${encRRE}`);
+    if (write(composed)) { rememberBaseline(fb.pix, w, rs); if (mustFull) forceFull = false; }
+  }
+
+  function regionDiffers(pix, w, r) {
+    for (let yy = r.y; yy < r.y + r.h; yy++) {
+      const b = yy * w + r.x;
+      for (let xx = 0; xx < r.w; xx++) if (pix[b + xx] !== baseline[b + xx]) return true;
+    }
+    return false;
+  }
+
+  function rememberBaseline(pix, w, rs) {
+    const d = sizeOf();
+    if (!baseline || baseline.length < d.width * d.height || baseW !== d.width || baseH !== d.height) {
+      baseline = new Uint32Array(d.width * d.height);
+      baseW = d.width; baseH = d.height;
+    }
+    for (const r of rs) {
+      const H = Math.min(r.y + r.h, baseH), W = Math.min(r.x + r.w, baseW);
+      for (let yy = r.y; yy < H; yy++) {
+        const b = yy * baseW + r.x;
+        baseline.set(pix.subarray(b, b + (W - r.x)), b);
+      }
+    }
+  }
+
+  // Объединяющий прямоугольник списка rect'ов.
+  function bboxOf(rs) {
+    let x0 = 1e9, y0 = 1e9, x1 = 0, y1 = 0;
+    for (const r of rs) {
+      if (r.x < x0) x0 = r.x;
+      if (r.y < y0) y0 = r.y;
+      if (r.x + r.w > x1) x1 = r.x + r.w;
+      if (r.y + r.h > y1) y1 = r.y + r.h;
+    }
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+
+  // RRE (Rising Rectangle Encoding) по сконвертированному буру пикселей:
+  // [bg(bppB)][nRects u32][цвет + x,y,w,h u16]* — относительные координаты.
+  // Возвращает null, если RRE не выигрышнее Raw (шумный GUI-контент).
+  function encodeRRE(buf, W, H, bppB) {
+    const n = W * H;
+    const bg = buf.subarray(0, bppB);
+    const vis = new Uint8Array(n);
+    const rects = []; // плоский: off,x,y,w,h
+    const eqBg = (p) => { for (let i = 0; i < bppB; i++) if (buf[p + i] !== bg[i]) return false; return true; };
+    const same = (p, q) => { for (let i = 0; i < bppB; i++) if (buf[p + i] !== buf[q + i]) return false; return true; };
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        const pi = y * W + x;
+        if (vis[pi]) continue;
+        const off = pi * bppB;
+        if (eqBg(off)) continue;
+        let rw = 1;
+        while (x + rw < W && !vis[pi + rw] && same(off, (pi + rw) * bppB)) rw++;
+        let rh2 = 1;
+        grow: while (y + rh2 < H) {
+          const rowBase = pi + rh2 * W;
+          for (let k = 0; k < rw; k++) if (vis[rowBase + k] || !same(off, (rowBase + k) * bppB)) break grow;
+          rh2++;
+        }
+        for (let j = 0; j < rh2; j++) vis.fill(1, pi + j * W, pi + j * W + rw);
+        rects.push(off, x, y, rw, rh2);
+        if (rects.length * (bppB + 8) > n * bppB * 3.5) return null; // RRE > 70% Raw — шум, Raw лучше
+      }
+    }
+    const rc = rects.length / 5;
+    const out = Buffer.alloc(bppB + 4 + rc * (bppB + 8));
+    bg.copy(out, 0);
+    out.writeUInt32BE(rc, bppB);
+    let o = bppB + 4;
+    for (let i = 0; i < rects.length; i += 5) {
+      buf.copy(out, o, rects[i], rects[i] + bppB); o += bppB;
+      out.writeUInt16BE(rects[i + 1], o);
+      out.writeUInt16BE(rects[i + 2], o + 2);
+      out.writeUInt16BE(rects[i + 3], o + 4);
+      out.writeUInt16BE(rects[i + 4], o + 6);
+      o += 8;
+    }
+    if (out.length >= buf.length) return null;
+    return out;
   }
 
   const DEFAULT_FMT = { bpp: 32, depth: 24, bigEndian: 0, trueColor: 1, redMax: 255, greenMax: 255, blueMax: 255, redShift: 16, greenShift: 8, blueShift: 0 };
@@ -330,7 +466,11 @@ export function attachVnc(ws, sess) {
         redMax: p.readUInt16BE(8), greenMax: p.readUInt16BE(10), blueMax: p.readUInt16BE(12),
         redShift: p[14], greenShift: p[15], blueShift: p[16] };
       if (process.env.IRMC_DEBUG === '1') console.log('[vnc] clientFmt =', JSON.stringify(clientFmt));
-    } else if (t === 2) { // SetEncodings — ignore (raw only)
+    } else if (t === 2) { // SetEncodings: выбираем RRE, если клиент его принимает
+      const n = p.readUInt16BE(2);
+      encRRE = false;
+      for (let i = 0; i < n; i++) if (p.readInt32BE(4 + i * 4) === 2) encRRE = true;
+      if (process.env.IRMC_DEBUG === '1') console.log('[vnc] SetEncodings: rre=' + encRRE);
     } else if (t === 3) { // FramebufferUpdateRequest
       const incremental = p[1] !== 0;
       if (incremental) {
@@ -340,6 +480,7 @@ export function attachVnc(ws, sess) {
       } else {
         pendingRects = null;
         pendingFull = true;
+        forceFull = true; // non-incremental: клиент сбросил канвас, diff не применяем
         scheduleFlush();
       }
     } else if (t === 4) {
@@ -396,8 +537,14 @@ export function attachVnc(ws, sess) {
     } catch { fail('decode error'); }
   });
 
-  ws.on('close', () => atexit());
-  ws.on('error', () => atexit());
+  ws.on('close', (code, reason) => {
+    if (process.env.IRMC_DEBUG === '1') console.log(`[vnc] ws closed code=${code} reason=${String(reason || '')} phase=${phase}`);
+    atexit();
+  });
+  ws.on('error', (e) => {
+    if (process.env.IRMC_DEBUG === '1') console.log('[vnc] ws error:', e && e.message);
+    atexit();
+  });
 
   write(RFB);
   ws.on('pong', () => {});

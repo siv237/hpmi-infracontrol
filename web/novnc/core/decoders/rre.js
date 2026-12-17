@@ -18,9 +18,12 @@ export default class RREDecoder {
                 return false;
             }
 
+            // RFB 3.8 RRE header: background-pixel (4) THEN number-of-rectangles
+            // (4) — as in the spec and upstream noVNC. Reading them swapped
+            // (count first) desyncs the stream on any frame with subrects.
+            let color = sock.rQshiftBytes(4);  // Background
             this._subrects = sock.rQshift32();
 
-            let color = sock.rQshiftBytes(4);  // Background
             display.fillRect(x, y, width, height, color);
         }
 
